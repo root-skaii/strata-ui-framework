@@ -34,6 +34,7 @@ add_library(strata STATIC
     src/context_plot.cpp
     src/context_popup.cpp
     src/context_rich.cpp
+    src/context_semantic.cpp
     src/context_state.cpp
     src/context_table.cpp
     src/context_tabs.cpp
@@ -50,6 +51,7 @@ add_library(strata STATIC
     src/font_ttf.cpp
     src/input_record.cpp
     src/keybinds.cpp
+    src/layout.cpp
     src/limits.cpp
     src/node_editor.cpp
     src/svg.cpp
@@ -91,6 +93,7 @@ target_sources(strata PUBLIC
         include/strata/icons.hpp
         include/strata/input_record.hpp
         include/strata/keybinds.hpp
+        include/strata/layout.hpp
         include/strata/log.hpp
         include/strata/log_queue.hpp
         include/strata/node_editor.hpp
@@ -139,6 +142,7 @@ target_sources(strata PRIVATE
     src/popup_state.hpp
     src/rich_text_state.hpp
     src/row_accessory_state.hpp
+    src/semantic_state.hpp
     src/table_tree_state.hpp
     src/text_util.hpp
     src/toast_state.hpp

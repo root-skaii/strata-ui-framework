@@ -43,6 +43,7 @@ struct options {
     std::string    replay;
     std::string    shot;
     std::string    golden;
+    std::string    audit;
     std::string    artifacts;
     bool           update_golden    = false;
     strata::u32    golden_tolerance = 6;
@@ -77,14 +78,12 @@ constexpr const wchar_t* usage_text =
     L"  --fps N                         frame cap; 0 = unlimited\n"
     L"  --width N --height N            logical client size (default 1360x820)\n"
     L"  --frames N                      exit after N frames\n"
-    L"  --scene NAME                    tour (default) / tour_controls / tour_visuals / tour_data /\n"
-    L"                                  tour_authoring / tour_workflow, workspace (studio, telemetry,\n"
-    L"                                  authoring, visuals, productivity, gallery, palette), or\n"
-    L"                                  module id (explorer, inspector, charts, editor, nodes, ...)\n"
-    L"  --theme N|NAME                  built-in theme (obsidian, midnight, light, dracula, nord, glass, ...)\n"
+    L"  --scene NAME                    home (default) / layouts / docking / surfaces / controls / themes\n"
+    L"  --theme N|NAME                  built-in theme (obsidian, light, prism, tactical, dracula, nord, ...)\n"
     L"  --theme-file FILE               apply a theme file on top\n"
     L"  --scale F                       UI scale (default: monitor DPI scale)\n"
     L"  --shot FILE                     render --shot-frames fixed steps, save PNG and exit\n"
+    L"  --audit FILE                    export semantic UI tree + UX audit JSON on shot frame\n"
     L"  --golden FILE [--update-golden] compare against golden PNG (0 = match)\n"
     L"  --diff A.png --against B.png [--diff-out OUT.png]\n"
     L"  --record FILE | --replay FILE   record or replay frame inputs\n"
@@ -160,6 +159,7 @@ struct host_window {
         else if (a == L"--rescale")                 { opt.rescale = std::max(real(i), 0.0f); }
         else if (a == L"--scene")                   { opt.scene = to_utf8(value(i)); }
         else if (a == L"--shot")                    { opt.shot = to_utf8(value(i)); }
+        else if (a == L"--audit")                   { opt.audit = to_utf8(value(i)); }
         else if (a == L"--record")                  { opt.record = to_utf8(value(i)); }
         else if (a == L"--diff")                    { opt.diff_a = to_utf8(value(i)); }
         else if (a == L"--against")                 { opt.diff_b = to_utf8(value(i)); }
@@ -531,7 +531,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&self));
     self.platform.attach(hwnd);
 
-    const bool shot_mode = !opt.shot.empty() || !opt.golden.empty();
+    const bool shot_mode = !opt.shot.empty() || !opt.golden.empty() || !opt.audit.empty();
     strata::input_recorder recorder;
     strata::input_replayer player;
     const bool recording = !opt.record.empty();
@@ -669,6 +669,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
 
         const strata::draw_data dd = ui.render_data();
         const bool shot_frame = shot_mode && (replaying ? replay_over : ++shot_counter >= opt.shot_frames);
+        if (!opt.audit.empty()) { ui.set_semantics_enabled(true); }
         if (shot_frame) { host->request_capture(); }
 
         const bool skip = opt.idle && !shot_mode && !shot_frame && ui.frame_unchanged();
@@ -679,7 +680,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
         }
 
         if (shot_frame) {
-            exit_code = finish_shot(*host, opt);
+            if (!opt.shot.empty() || !opt.golden.empty()) {
+                exit_code = finish_shot(*host, opt);
+            }
+            if (!opt.audit.empty()) {
+                const std::string json = ui.semantic_json();
+                if (FILE* af = std::fopen(opt.audit.c_str(), "wb")) {
+                    (void)std::fwrite(json.data(), 1, json.size(), af);
+                    (void)std::fclose(af);
+                    std::fprintf(stderr, "[audit] %zu nodes -> %s\n", ui.semantic_tree().size(), opt.audit.c_str());
+                } else {
+                    std::fprintf(stderr, "[audit] cannot write %s\n", opt.audit.c_str());
+                    exit_code = exit_code != 0 ? exit_code : 2;
+                }
+            }
             ::DestroyWindow(hwnd);
         }
         if (replay_over && !shot_mode) { ::DestroyWindow(hwnd); }

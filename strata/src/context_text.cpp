@@ -112,6 +112,37 @@ static void edit_history_add(context& ui, edit_history& h, const edit_op& op, st
 }
 
 // replaces [pos, pos + len) with `with`, puts the caret after it and records undo. typing / deleting within a
+// keeps prepared spans aligned with edit_buf_ on the edit frame before callers re-tokenise next frame
+static void shift_edit_spans(context& ui, std::size_t pos, std::size_t removed, std::size_t inserted) noexcept
+{
+    auto& m     = context_access::of(ui);
+    auto& spans = m.edit_.edit_spans_;
+    if (spans.empty() || (removed == 0 && inserted == 0)) { return; }
+    const u32 p0 = static_cast<u32>(pos);
+    const u32 p1 = static_cast<u32>(pos + removed);
+    const i64 d  = static_cast<i64>(inserted) - static_cast<i64>(removed);
+    const u32 mx = static_cast<u32>(m.edit_.edit_buf_.size());
+    std::size_t out = 0;
+    for (text_span s : spans) {
+        if (s.end <= p0) {
+            spans[out++] = s;
+        } else if (s.start >= p1) {
+            s.start = static_cast<u32>(std::clamp<i64>(static_cast<i64>(s.start) + d, 0, mx));
+            s.end   = static_cast<u32>(std::clamp<i64>(static_cast<i64>(s.end) + d, s.start, mx));
+            if (s.end > s.start) { spans[out++] = s; }
+        } else {
+            if (s.start >= p0) { s.start = p0; }
+            const i64 ne = s.end >= p1 ? static_cast<i64>(s.end) + d : static_cast<i64>(p0);
+            s.end = static_cast<u32>(std::clamp<i64>(ne, s.start, mx));
+            if (s.end > s.start) { spans[out++] = s; }
+        }
+    }
+    spans.resize(out);
+    if (m.edit_.edit_spans_hash_ != 0) {
+        m.edit_.edit_spans_hash_ = ((m.edit_.edit_spans_hash_ ^ 0x9e3779b97f4a7c15ull) * 1099511628211ull) | 1ull;
+    }
+}
+
 // second merges into one step.
 bool internal::edit_replace(context& ui, std::size_t pos, std::size_t len, std::string_view with, edit_kind kind)
 {
@@ -168,6 +199,7 @@ bool internal::edit_replace(context& ui, std::size_t pos, std::size_t len, std::
     }
 
     m.edit_.edit_buf_.replace(pos, len, with);
+    shift_edit_spans(ui, pos, len, with.size());
     m.edit_.edit_cursor_ = m.edit_.edit_anchor_ = pos + with.size();
     ++m.edit_.edit_version_;
     return true;
@@ -221,6 +253,7 @@ static bool edit_undo(context& ui)
     const std::string_view inserted{m.edit_.undo_.text.data() + op.off + op.rem_len, op.ins_len};
     edit_history_add(ui, m.edit_.redo_, op, removed, inserted);
     m.edit_.edit_buf_.replace(op.pos, op.ins_len, removed);
+    shift_edit_spans(ui, op.pos, op.ins_len, removed.size());
 
     wipe_tail(m.edit_.undo_.text, op.off);
     m.edit_.undo_.ops.pop_back();
@@ -245,6 +278,7 @@ static bool edit_redo(context& ui)
     const std::string_view inserted{m.edit_.redo_.text.data() + op.off + op.rem_len, op.ins_len};
     edit_history_add(ui, m.edit_.undo_, op, removed, inserted);
     m.edit_.edit_buf_.replace(op.pos, op.rem_len, inserted);
+    shift_edit_spans(ui, op.pos, op.rem_len, inserted.size());
 
     wipe_tail(m.edit_.redo_.text, op.off);
     m.edit_.redo_.ops.pop_back();

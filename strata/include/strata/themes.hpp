@@ -273,8 +273,64 @@ namespace strata::themes {
     return s;
 }
 
+// chamfered tactical HUD: 45-degree bevelled corners with a sharp top-right accent edge
+[[nodiscard]] constexpr style tactical() noexcept
+{
+    style s;
+    s.padding         = 12.0f;
+    s.item_spacing    = 7.0f;
+    s.rounding        = 9.0f;
+    s.corner_shape    = corner_kind::chamfer;
+    s.corner_mask     = corners::tl | corners::br | corners::bl;
+    s.border_width    = 1.0f;
+    s.shadow_blur     = 18.0f;
+    s.gaussian_shadow = true;
+    s.gradient        = 0.05f;
+    s.window_bg       = color::from_hex(0x0c1118f4);
+    s.title_bg        = color::from_hex(0x131c26ff);
+    s.border          = color::from_hex(0x283a4eff);
+    s.widget_bg       = color::from_hex(0x15202cff);
+    s.widget_hover    = color::from_hex(0x1d2d3eff);
+    s.widget_active   = color::from_hex(0x273c52ff);
+    s.widget_border   = color::from_hex(0x314a62ff);
+    s.accent          = color::from_hex(0xf59e0bff);
+    s.accent_hover    = color::from_hex(0xfbbf24ff);
+    s.text            = color::from_hex(0xe6f0f8ff);
+    s.text_dim        = color::from_hex(0x88a2baff);
+    s.shadow          = color::from_hex(0x000000cc);
+    s.success         = color::from_hex(0x34d399ff);
+    s.warning         = color::from_hex(0xfbbf24ff);
+    s.error           = color::from_hex(0xf87171ff);
+    s.series          = {color{0, 0, 0, 0}, color::from_hex(0x38bdf8ff), color::from_hex(0x34d399ff),
+                         color::from_hex(0xf472b6ff), color::from_hex(0xa78bfaff), color::from_hex(0xfb7185ff)};
+    return s;
+}
+
+// squircle liquid glass: continuous-curvature corners, optical erf shadow, and bevel refraction
+[[nodiscard]] constexpr style prism() noexcept
+{
+    style s              = glass();
+    s.rounding           = 14.0f;
+    s.corner_shape       = corner_kind::squircle;
+    s.corner_mask        = corners::all;
+    s.shadow_blur        = 24.0f;
+    s.gaussian_shadow    = true;
+    s.glass_refract      = true;
+    s.blur_radius        = 24.0f;
+    s.acrylic_alpha      = 0.68f;
+    s.acrylic_saturation = 1.45f;
+    s.acrylic_brightness = 1.08f;
+    s.widget_bg          = color::from_hex(0x232d4490);
+    s.widget_hover       = color::from_hex(0x2e3b58aa);
+    s.widget_active      = color::from_hex(0x3a4a6ec0);
+    s.widget_border      = color::from_hex(0x6b7ea068);
+    s.accent             = color::from_hex(0x74b2ffff);
+    s.accent_hover       = color::from_hex(0x9bc8ffff);
+    return s;
+}
+
 // built-in themes by name: midnight, light, ocean, rose, dracula, nord, solarized_dark, solarized_light,
-// high_contrast, forest, amber, glass, obsidian
+// high_contrast, forest, amber, glass, obsidian, tactical, prism
 [[nodiscard]] std::span<const std::string_view> names() noexcept;
 // case-insensitive; false (`out` untouched) if unknown
 [[nodiscard]] bool by_name(std::string_view name, style& out) noexcept;
@@ -300,8 +356,44 @@ namespace strata::themes {
     return s;
 }
 
-// WCAG contrast ratio of two colours, 1 (same) to 21 (black on white); alpha is ignored
+// perceptual OKLCH colour (Bjorn Ottosson's Oklab in polar form): L in [0, 1], C >= 0, H in degrees [0, 360)
+struct oklch {
+    f32 l{};
+    f32 c{};
+    f32 h{};
+    f32 a{1.0f};
+};
+
+[[nodiscard]] oklch to_oklch(color c) noexcept;
+// converts OKLCH to sRGB, reducing chroma if out of gamut to preserve perceptual lightness and hue
+[[nodiscard]] color from_oklch(oklch c) noexcept;
+// perceptually uniform interpolation in Oklab (avoids desaturated midtones of sRGB lerp)
+[[nodiscard]] color lerp_oklab(color a, color b, f32 t) noexcept;
+
+// WCAG 2 contrast ratio of two colours, 1 (same) to 21 (black on white); alpha is ignored
 [[nodiscard]] f32 contrast_ratio(color a, color b) noexcept;
+
+// APCA-W3 perceptual contrast (Lc): positive for dark text on light bg (~0..+106), negative for light on dark (~0..-108)
+[[nodiscard]] f32 apca_contrast(color fg, color bg) noexcept;
+
+// nudges `fg` lightness in OKLCH until |apca_contrast(out, bg)| >= min_abs_lc (or returns `fg` if already compliant)
+[[nodiscard]] color ensure_apca_contrast(color fg, color bg, f32 min_abs_lc = 60.0f) noexcept;
+
+// seed parameters for algorithmic OKLCH theme generation
+struct theme_seed {
+    bool        dark            = true;
+    f32         accent_hue      = 255.0f; // OKLCH hue in degrees [0, 360)
+    f32         accent_chroma   = 0.16f;  // 0 = neutral monochrome, ~0.14..0.22 = vivid
+    f32         surface_tint    = 0.018f; // neutral panel chroma tinted toward accent_hue
+    f32         rounding        = 8.0f;
+    corner_kind corner_shape    = corner_kind::round;
+    corners     corner_mask     = corners::all;
+    bool        glass           = false;
+    bool        gaussian_shadow = true;
+};
+
+// synthesizes a complete, APCA-checked style from a seed
+[[nodiscard]] style generate(const theme_seed& seed) noexcept;
 
 // a colour pair of a theme that reads poorly
 struct contrast_issue {

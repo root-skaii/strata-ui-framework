@@ -37,8 +37,11 @@ struct shape_record {
     f32                shadow_blur;
     vec2               shadow_offset;
     vec2               gradient_dir;  // unit fill direction; (0, 1) = top to bottom
-    f32                gradient_kind; // 0 linear, 1 radial (centre to edge)
-    f32                extra;         // backdrop commands: noise amount
+    // bitfield packed as exact integer f32: bit 0 radial, bits 1..8 per-corner kind (tl..bl),
+    // bit 9 gaussian erf shadow, bit 10 backdrop refraction, bit 11 selective border,
+    // bits 12..15 border sides (top/right/bottom/left), bit 16 inset shadow / inner glow
+    f32                gradient_kind;
+    f32                extra;         // shape: border dash period (px, 0 = solid); backdrop: noise amount
 };
 static_assert(sizeof(shape_record) == 80);
 
@@ -123,6 +126,11 @@ enum class corners : u8 {
     return static_cast<corners>(static_cast<u8>(a) | static_cast<u8>(b));
 }
 
+[[nodiscard]] constexpr corners operator&(corners a, corners b) noexcept
+{
+    return static_cast<corners>(static_cast<u8>(a) & static_cast<u8>(b));
+}
+
 // synthesized styles (one face per font id): bold = double strike, italic = slanted quads, underline / strike = lines.
 // advances are unchanged, so layout matches plain text
 enum class text_flags : u8 {
@@ -148,21 +156,68 @@ enum class text_flags : u8 {
     return (static_cast<u8>(set) & static_cast<u8>(c)) != 0;
 }
 
-// a rounded rectangle for draw_list::shape(). straight alpha; a transparent color disables that part.
+// per-corner geometry evaluated analytically by the shape shader
+enum class corner_kind : u8 {
+    round    = 0, // circular arc
+    chamfer  = 1, // straight 45-degree diagonal cut
+    squircle = 2, // continuous-curvature superellipse (n = 4)
+    scoop    = 3, // concave inward circular notch
+};
+
+using corner_kinds = std::array<corner_kind, 4>; // tl, tr, br, bl
+
+[[nodiscard]] constexpr corner_kinds corners_all(corner_kind k) noexcept { return {k, k, k, k}; }
+
+[[nodiscard]] constexpr corner_kinds corners_for(corner_kind k, corners which, corner_kind other = corner_kind::round) noexcept
+{
+    return {has_corner(which, corners::tl) ? k : other, has_corner(which, corners::tr) ? k : other,
+            has_corner(which, corners::br) ? k : other, has_corner(which, corners::bl) ? k : other};
+}
+
+// selective sides for shape_style::border_edges (e.g. left accent bar, underline-only input)
+enum class border_sides : u8 {
+    none   = 0,
+    top    = 1,
+    right  = 2,
+    bottom = 4,
+    left   = 8,
+    horiz  = top | bottom,
+    vert   = left | right,
+    all    = top | right | bottom | left,
+};
+
+[[nodiscard]] constexpr border_sides operator|(border_sides a, border_sides b) noexcept
+{
+    return static_cast<border_sides>(static_cast<u8>(a) | static_cast<u8>(b));
+}
+
+[[nodiscard]] constexpr border_sides operator&(border_sides a, border_sides b) noexcept
+{
+    return static_cast<border_sides>(static_cast<u8>(a) & static_cast<u8>(b));
+}
+
+// a rounded / chamfered / squircle / scooped rectangle for draw_list::shape(). straight alpha; alpha 0 disables a part.
 struct shape_style {
-    std::array<f32, 4> radius{};             // tl, tr, br, bl
+    std::array<f32, 4> radius{};             // tl, tr, br, bl (0 = sharp corner)
+    corner_kinds       corner_style{};       // per-corner geometry (tl, tr, br, bl)
     color              fill_top{0, 0, 0, 0}; // start of the gradient
     color              fill_bottom{0, 0, 0, 0}; // end of the gradient
     vec2               gradient_dir{0.0f, 1.0f}; // gradient direction (any length); default top to bottom
     bool               radial{};             // fill_top at the centre to fill_bottom at the edge
     color              border{0, 0, 0, 0};   // drawn inside the edge
     f32                border_width{};
+    border_sides       border_edges{border_sides::all}; // sides that draw the border
+    f32                border_dash{};        // dash+gap period in logical px (0 = solid border)
     color              shadow{0, 0, 0, 0};
     f32                shadow_blur{};        // reach of the shadow in pixels
     vec2               shadow_offset{};
+    bool               gaussian_shadow{};    // true = analytical erf Gaussian falloff, false = classic smoothstep
+    bool               inset_shadow{};       // true = inner shadow / recessed well / inner glow instead of outer drop shadow
 };
 
 [[nodiscard]] constexpr std::array<f32, 4> radii(f32 all) noexcept { return {all, all, all, all}; }
+
+[[nodiscard]] constexpr std::array<f32, 4> radii(f32 tl, f32 tr, f32 br, f32 bl) noexcept { return {tl, tr, br, bl}; }
 
 [[nodiscard]] constexpr std::array<f32, 4> radii(f32 r, corners which) noexcept
 {
@@ -208,8 +263,10 @@ public:
     // general primitive: rounded rect with gradient, border and shadow
     void shape(const rect& r, const shape_style& style);
 
-    void rect_filled(const rect& r, color c, f32 rounding = 0, corners which = corners::all);
-    void rect_outline(const rect& r, color c, f32 rounding = 0, f32 thickness = 1, corners which = corners::all);
+    void rect_filled(const rect& r, color c, f32 rounding = 0, corners which = corners::all, corner_kinds kinds = {});
+    void rect_filled(const rect& r, color c, const std::array<f32, 4>& radius, corner_kinds kinds = {});
+    void rect_outline(const rect& r, color c, f32 rounding = 0, f32 thickness = 1, corners which = corners::all, corner_kinds kinds = {});
+    void rect_outline(const rect& r, color c, const std::array<f32, 4>& radius, f32 thickness = 1, corner_kinds kinds = {});
     void rect_gradient_v(const rect& r, color top, color bottom);
     // untextured quad, one bilinearly interpolated color per corner, square corners
     void rect_gradient(const rect& r, color tl, color tr, color br, color bl);
@@ -241,12 +298,12 @@ public:
     // renderer texture over `r`: [uv0, uv1] is the visible part, `tint` multiplies, `radius` (tl, tr, br, bl) rounds.
     // own command, merges with nothing. uses a shape_record: shadow_offset = uv0, (border_width, shadow_blur) = uv1.
     void image(const rect& r, texture_id tex, vec2 uv0 = {0.0f, 0.0f}, vec2 uv1 = {1.0f, 1.0f},
-               color tint = {255, 255, 255, 255}, const std::array<f32, 4>& radius = {});
+               color tint = {255, 255, 255, 255}, const std::array<f32, 4>& radius = {}, corner_kinds kinds = {});
     // frosted glass: the content behind blurred by `blur_radius` (logical), graded by `saturation` / `brightness`
     // (1 = as is), covered by `tint` and `noise` (0..1). renderers that cannot read back fill `tint` only, so give it
-    // alpha. own command.
+    // alpha. `refract` enables optical bevel refraction and rim specular lighting. own command.
     void backdrop(const rect& r, f32 blur_radius, color tint, const std::array<f32, 4>& radius = {}, f32 noise = 0.03f,
-                  f32 saturation = 1.0f, f32 brightness = 1.0f);
+                  f32 saturation = 1.0f, f32 brightness = 1.0f, corner_kinds kinds = {}, bool refract = false);
 
     // draw order: reordering whole command runs restacks without touching vertices. a run starts with break_command().
     struct command_range {

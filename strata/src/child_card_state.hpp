@@ -45,6 +45,7 @@ struct card_state {
 
 struct card_frame {
     card_state*  state{};
+    rect         bounds{};
     layout_state outer{};
 };
 

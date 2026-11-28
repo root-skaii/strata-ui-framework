@@ -482,12 +482,15 @@ bool context::begin_property_grid(std::string_view id_str, f32 label_ratio)
     const f32 total = std::max(content_width(), 80.0f);
     const f32 r     = std::clamp(label_ratio, 0.15f, 0.75f);
     const f32 gap   = m_->style_.item_spacing;
+    const f32 top_y = layout_next_y(*this);
     m_->prop_grid_  = {
         .active        = true,
         .label_w       = std::floor(total * r),
         .value_w       = std::max(total - std::floor(total * r) - gap, 40.0f),
         .origin_x      = m_->layout_.origin.x,
-        .row_y         = m_->layout_.line_top,
+        .top_y         = top_y,
+        .total_w       = total,
+        .row_y         = top_y,
         .row_read_only = false,
         .row_mixed     = false,
     };
@@ -551,6 +554,11 @@ void context::property_row_end()
 
 void context::end_property_grid()
 {
+    if (m_->prop_grid_.active) {
+        const f32 bot = m_->layout_.first ? m_->prop_grid_.top_y : std::max(m_->layout_.bottom, m_->prop_grid_.top_y);
+        m_->last_item_rect_ = {{m_->prop_grid_.origin_x, m_->prop_grid_.top_y},
+                               {m_->prop_grid_.origin_x + m_->prop_grid_.total_w, bot}};
+    }
     m_->prop_grid_ = {};
 }
 

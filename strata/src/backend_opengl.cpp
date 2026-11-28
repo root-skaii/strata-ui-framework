@@ -407,38 +407,127 @@ vec4 encode_output(vec4 premul)
     return vec4(encode_rgb(premul.rgb / premul.a) * premul.a, premul.a);
 }
 
-float sd_round_box(vec2 p, vec2 half_size, vec4 r)
+float fast_erf(float x)
 {
-    float rr = p.x > 0.0 ? (p.y > 0.0 ? r.z : r.y) : (p.y > 0.0 ? r.w : r.x);
-    vec2  q  = abs(p) - half_size + rr;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
+    float s  = sign(x);
+    float a  = abs(x);
+    float t  = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;
+    float t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+float sd_shape_box(vec2 p, vec2 half_size, vec4 r, uint flags)
+{
+    float rr;
+    uint  ck;
+    if (p.x > 0.0) {
+        if (p.y > 0.0) { rr = r.z; ck = (flags >> 5u) & 3u; }
+        else           { rr = r.y; ck = (flags >> 3u) & 3u; }
+    } else {
+        if (p.y > 0.0) { rr = r.w; ck = (flags >> 7u) & 3u; }
+        else           { rr = r.x; ck = (flags >> 1u) & 3u; }
+    }
+    vec2 q = abs(p) - half_size + rr;
+    if (rr <= 0.0 || ck == 0u) {
+        return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
+    }
+    if (ck == 1u) {
+        float a      = max(q.x, q.y);
+        float b      = min(q.x, q.y);
+        float d_diag = (a + b - rr) * 0.70710678;
+        if (a <= rr && a + b <= rr) { return max(a - rr, d_diag); }
+        if (a - b <= rr)            { return d_diag; }
+        return length(vec2(a - rr, max(b, 0.0)));
+    }
+    if (ck == 2u) {
+        if (q.x > 0.0 && q.y > 0.0) {
+            float u2 = q.x * q.x, v2 = q.y * q.y;
+            float u4 = u2 * u2,   v4 = v2 * v2;
+            float g  = sqrt(sqrt(u4 + v4));
+            float gl = sqrt(u4 * u2 + v4 * v2) / max(g * g * g, 1.0e-6);
+            return (g - rr) / max(gl, 0.84);
+        }
+        return max(q.x, q.y) - rr;
+    }
+    if (q.x <= rr && q.y <= rr) {
+        return max(max(q.x - rr, q.y - rr), rr - length(vec2(rr, rr) - q));
+    }
+    if (q.x <= 0.0) { return q.y - rr; }
+    if (q.y <= 0.0) { return q.x - rr; }
+    return q.x > q.y ? length(vec2(q.x - rr, q.y)) : length(vec2(q.x, q.y - rr));
+}
+
+float border_dash_mask(vec2 p, vec2 half_size, float period)
+{
+    vec2  np = abs(p) / max(half_size, vec2(1.0e-3));
+    float perim;
+    if (np.y >= np.x) {
+        perim = p.y < 0.0 ? (p.x + half_size.x) : (2.0 * half_size.x + 2.0 * half_size.y + (half_size.x - p.x));
+    } else {
+        perim = p.x >= 0.0 ? (2.0 * half_size.x + (p.y + half_size.y))
+                           : (4.0 * half_size.x + 2.0 * half_size.y + (half_size.y - p.y));
+    }
+    float u = fract(perim / period + 0.25) - 0.5;
+    return clamp(0.5 - (abs(u) - 0.25) * period, 0.0, 1.0);
 }
 
 vec4 shade_shape(shape s, vec2 pixel)
 {
-    vec2  p     = pixel - s.center;
-    float d     = sd_round_box(p, s.half_size, s.radius);
-    float outer = clamp(0.5 - d, 0.0, 1.0);
-    float inner = s.border_width > 0.0 ? clamp(0.5 - (d + s.border_width), 0.0, 1.0) : outer;
+    uint  flags    = uint(s.gradient_kind + 0.5);
+    vec2  p        = pixel - s.center;
+    float d        = sd_shape_box(p, s.half_size, s.radius, flags);
+    float outer    = clamp(0.5 - d, 0.0, 1.0);
+    float ring_cov = 0.0;
+    if (s.border_width > 0.0) {
+        if ((flags & 2048u) != 0u) {
+            float bw   = s.border_width;
+            float side = 0.0;
+            if ((flags & 4096u)  != 0u) { side = max(side, clamp(0.5 - (p.y + s.half_size.y - bw), 0.0, 1.0)); }
+            if ((flags & 8192u)  != 0u) { side = max(side, clamp(0.5 - (s.half_size.x - bw - p.x), 0.0, 1.0)); }
+            if ((flags & 16384u) != 0u) { side = max(side, clamp(0.5 - (s.half_size.y - bw - p.y), 0.0, 1.0)); }
+            if ((flags & 32768u) != 0u) { side = max(side, clamp(0.5 - (p.x + s.half_size.x - bw), 0.0, 1.0)); }
+            ring_cov = side * outer;
+        } else {
+            float inner = clamp(0.5 - (d + s.border_width), 0.0, 1.0);
+            ring_cov    = max(outer - inner, 0.0);
+        }
+        if (s.extra > 0.0 && ring_cov > 0.0) {
+            ring_cov *= border_dash_mask(p, s.half_size, s.extra);
+        }
+    }
+    float fill_cov = max(outer - ring_cov, 0.0);
 
     vec4 fill = unpack_color(s.fill_top);
     if (s.fill_top != s.fill_bottom) {
         float extent = max(abs(s.gradient_dir.x) * 2.0 * s.half_size.x + abs(s.gradient_dir.y) * 2.0 * s.half_size.y, 1.0e-3);
-        float t      = s.gradient_kind > 0.5 ? clamp(length(p / max(s.half_size, vec2(1.0e-3))), 0.0, 1.0)
-                                             : clamp(dot(p, s.gradient_dir) / extent + 0.5, 0.0, 1.0);
+        float t      = (flags & 1u) != 0u ? clamp(length(p / max(s.half_size, vec2(1.0e-3))), 0.0, 1.0)
+                                          : clamp(dot(p, s.gradient_dir) / extent + 0.5, 0.0, 1.0);
         fill = mix(fill, unpack_color(s.fill_bottom), t);
     }
 
-    vec4 result = vec4(fill.rgb * fill.a, fill.a) * inner;
-    if (s.border_width > 0.0) {
-        vec4 edge = unpack_color(s.border_color);
-        result += vec4(edge.rgb * edge.a, edge.a) * max(outer - inner, 0.0);
+    vec4 result = vec4(fill.rgb * fill.a, fill.a) * fill_cov;
+
+    vec4 sh    = unpack_color(s.shadow_color);
+    bool inset = (flags & 65536u) != 0u;
+    if (inset && sh.a > 0.0 && s.shadow_blur > 0.0 && fill_cov > 0.0) {
+        float ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        float k  = (flags & 512u) != 0u
+                       ? 0.5 * (1.0 + fast_erf((ds + s.shadow_blur * 0.25) / max(s.shadow_blur * 0.45, 0.5)))
+                       : smoothstep(-s.shadow_blur, 0.0, ds);
+        float sa = sh.a * k * fill_cov;
+        result   = vec4(sh.rgb * sa, sa) + result * (1.0 - sa);
     }
 
-    vec4 sh = unpack_color(s.shadow_color);
-    if (sh.a > 0.0 && s.shadow_blur > 0.0) {
-        float ds = sd_round_box(p - s.shadow_offset, s.half_size, s.radius);
-        float k  = 1.0 - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
+    if (ring_cov > 0.0) {
+        vec4 edge = unpack_color(s.border_color);
+        result += vec4(edge.rgb * edge.a, edge.a) * ring_cov;
+    }
+
+    if (!inset && sh.a > 0.0 && s.shadow_blur > 0.0) {
+        float ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        float k  = (flags & 512u) != 0u
+                       ? 0.5 * (1.0 - fast_erf(ds / max(s.shadow_blur * 0.45, 0.5)))
+                       : 1.0 - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
         float sa = sh.a * k * (1.0 - outer);
         result += vec4(sh.rgb * sa, sa) * (1.0 - result.a);
     }
@@ -471,9 +560,10 @@ constexpr const char* kFsImageBody = R"glsl(
 void main()
 {
     shape s     = load_shape(v_shape_index);
+    uint  flags = uint(s.gradient_kind + 0.5);
     vec2  pixel = vec2(gl_FragCoord.x, u_view.z - gl_FragCoord.y);
     vec2  p     = pixel + u_view.xy - s.center;
-    float cov   = clamp(0.5 - sd_round_box(p, s.half_size, s.radius), 0.0, 1.0);
+    float cov   = clamp(0.5 - sd_shape_box(p, s.half_size, s.radius, flags), 0.0, 1.0);
 
     vec2 t   = clamp(p / (2.0 * s.half_size) + 0.5, 0.0, 1.0);
     vec2 uv0 = s.shadow_offset;
@@ -494,17 +584,45 @@ constexpr const char* kFsBackdropBody = R"glsl(
 void main()
 {
     shape s     = load_shape(v_shape_index);
+    uint  flags = uint(s.gradient_kind + 0.5);
     vec2  pixel = vec2(gl_FragCoord.x, u_view.z - gl_FragCoord.y);
     vec2  p     = pixel + u_view.xy - s.center;
-    float cov   = clamp(0.5 - sd_round_box(p, s.half_size, s.radius), 0.0, 1.0);
+    float d     = sd_shape_box(p, s.half_size, s.radius, flags);
+    float cov   = clamp(0.5 - d, 0.0, 1.0);
 
     vec2  uv  = min(gl_FragCoord.xy / u_bp[0].xy * u_bp[0].zw, u_bp[1].zw);
+    float rim = 0.0;
+    if ((flags & 1024u) != 0u) {
+        float bevel = clamp(min(s.half_size.x, s.half_size.y) * 0.28, 6.0, 22.0);
+        if (d > -bevel && d < 1.0) {
+            vec2 n = vec2(
+                sd_shape_box(p + vec2(1.0, 0.0), s.half_size, s.radius, flags) -
+                sd_shape_box(p - vec2(1.0, 0.0), s.half_size, s.radius, flags),
+                sd_shape_box(p + vec2(0.0, 1.0), s.half_size, s.radius, flags) -
+                sd_shape_box(p - vec2(0.0, 1.0), s.half_size, s.radius, flags));
+            float nl = length(n);
+            if (nl > 1.0e-4) {
+                n /= nl;
+                float edge_t = smoothstep(-bevel, 0.0, d);
+                // GL texture origin is bottom-left, so flip y when shifting uv from y-down ui space
+                vec2 shift = vec2(-n.x, n.y) * (edge_t * edge_t * 10.0) / max(u_bp[0].xy, vec2(1.0)) * u_bp[0].zw;
+                uv = clamp(uv + shift, vec2(0.0), u_bp[1].zw);
+                float light = max(dot(n, vec2(-0.55, -0.835)), 0.0);
+                rim = edge_t * edge_t * edge_t * (0.16 + 0.42 * light);
+            }
+        }
+    }
+
     vec3  bg  = textureLod(u_blur_src, uv, 0.0).rgb;
     float lum = dot(bg, vec3(0.2126, 0.7152, 0.0722));
     bg = mix(vec3(lum), bg, s.shadow_offset.x) * s.shadow_offset.y;
     bg = u_output.x < 1.5 ? clamp(bg, 0.0, 1.0) : max(bg, vec3(0.0));
     vec4 tint = unpack_color(s.fill_top);
     vec3 rgb  = mix(bg, encode_rgb(tint.rgb), tint.a);
+    if (rim > 0.0) {
+        rgb += encode_rgb(vec3(1.0)) * rim;
+        if (u_output.x < 1.5) { rgb = clamp(rgb, 0.0, 1.0); }
+    }
 
     float grain = fract(sin(dot(pixel, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
     rgb = max(rgb + grain * s.extra * 0.5, vec3(0.0));

@@ -421,6 +421,7 @@ bool context::begin_window(std::string_view title, vec2 initial_pos, vec2 size, 
     const rect frame   = rect::from_size(st->pos, {st->width, height});
     const rect bar     = rect::from_size(st->pos, {st->width, title_h});
     st->last_bounds    = frame;
+    if (m_->sem_.enabled && !hidden_tab) { m_->sem_.note_window(wid, visible_label(title), frame); }
     st->detached_now   = m_->multi_viewport_ && !docked && !st->menubar && st->modal_level == 0 &&
                          (has_flag(flags, window_flags::detached) || frame.min.x < 0.0f || frame.min.y < 0.0f ||
                           frame.max.x > m_->display_.x || frame.max.y > m_->display_.y);
@@ -454,28 +455,33 @@ bool context::begin_window(std::string_view title, vec2 initial_pos, vec2 size, 
         }
     } else if (background) {
         const bool acrylic = has_flag(flags, window_flags::acrylic);
+        const auto win_rad = m_->style_.corner_radii(round);
+        const auto win_ck  = m_->style_.corner_styles();
         // body: fill + soft drop shadow in a single shader quad
         shape_style body;
-        body.radius        = radii(round);
-        body.fill_top      = m_->style_.window_bg;
-        body.fill_bottom   = m_->style_.window_bg;
-        body.shadow        = m_->style_.shadow;
-        body.shadow_blur   = m_->style_.shadow_blur;
-        body.shadow_offset = {0.0f, m_->style_.shadow_blur * 0.45f};
+        body.radius          = win_rad;
+        body.corner_style    = win_ck;
+        body.fill_top        = m_->style_.window_bg;
+        body.fill_bottom     = m_->style_.window_bg;
+        body.shadow          = m_->style_.shadow;
+        body.shadow_blur     = m_->style_.shadow_blur;
+        body.shadow_offset   = {0.0f, m_->style_.shadow_blur * 0.45f};
+        body.gaussian_shadow = m_->style_.gaussian_shadow;
         if (acrylic) { // the shadow on its own, then the blurred frame with the tint on top
             body.fill_top = body.fill_bottom = color{0, 0, 0, 0};
             m_->dl_.shape(frame, body);
-            m_->dl_.backdrop(frame, m_->style_.blur_radius, m_->style_.window_bg.scaled_alpha(m_->style_.acrylic_alpha), radii(round),
-                         m_->style_.acrylic_noise, m_->style_.acrylic_saturation, m_->style_.acrylic_brightness);
+            m_->dl_.backdrop(frame, m_->style_.blur_radius, m_->style_.window_bg.scaled_alpha(m_->style_.acrylic_alpha), win_rad,
+                         m_->style_.acrylic_noise, m_->style_.acrylic_saturation, m_->style_.acrylic_brightness, win_ck, m_->style_.glass_refract);
         } else {
             m_->dl_.shape(frame, body);
         }
 
         if (has_title) {
             shape_style head;
-            head.radius      = radii(round, st->collapsed ? corners::all : corners::top);
-            head.fill_top    = lighten(m_->style_.title_bg, m_->style_.gradient * 0.8f);
-            head.fill_bottom = m_->style_.title_bg;
+            head.radius       = m_->style_.corner_radii(round, st->collapsed ? corners::all : corners::top);
+            head.corner_style = win_ck;
+            head.fill_top     = lighten(m_->style_.title_bg, m_->style_.gradient * 0.8f);
+            head.fill_bottom  = m_->style_.title_bg;
             if (acrylic) {
                 head.fill_top    = head.fill_top.scaled_alpha(0.55f);
                 head.fill_bottom = head.fill_bottom.scaled_alpha(0.55f);
@@ -487,7 +493,8 @@ bool context::begin_window(std::string_view title, vec2 initial_pos, vec2 size, 
         }
 
         shape_style edge;
-        edge.radius       = radii(round);
+        edge.radius       = win_rad;
+        edge.corner_style = win_ck;
         edge.border       = m_->style_.border;
         edge.border_width = m_->style_.border_width;
         m_->dl_.shape(frame, edge);

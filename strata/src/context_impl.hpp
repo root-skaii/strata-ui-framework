@@ -30,6 +30,7 @@
 #include "popup_state.hpp"
 #include "rich_text_state.hpp"
 #include "row_accessory_state.hpp"
+#include "semantic_state.hpp"
 #include "table_tree_state.hpp"
 #include "toast_state.hpp"
 
@@ -147,6 +148,8 @@ struct context::impl {
         f32  label_w{};
         f32  value_w{};
         f32  origin_x{};
+        f32  top_y{};
+        f32  total_w{};
         f32  row_y{};
         bool row_read_only{};
         bool row_mixed{};
@@ -211,17 +214,66 @@ struct context::impl {
     u32 gutter_base_{};   // right-gutter levels below this belong to a suspended parent window
 
     struct row_frame {
-        internal::layout_state               saved{};
-        f32                                  top{};
-        f32                                  max_bottom{};
-        f32                                  max_right{};
+        internal::layout_state                  saved{};
+        id                                      cache_key{};
+        f32                                     top{};
+        f32                                     avail_w{};
+        f32                                     seeded_h{};
+        f32                                     max_bottom{};
+        f32                                     max_right{};
         std::array<f32, internal::max_row_cols> col_x{};
         std::array<f32, internal::max_row_cols> col_w{};
-        u32                                  col_count{};
-        u32                                  col_index{};
+        u32                                     col_count{};
+        u32                                     col_index{};
+        valign                                  align_y{valign::top};
     };
     std::array<row_frame, internal::max_row_depth> row_stack_{};
     u32                                            row_depth_{};
+
+    struct last_row_info {
+        std::array<f32, internal::max_row_cols> col_x{};
+        std::array<f32, internal::max_row_cols> col_w{};
+        u32                                     col_count{};
+        f32                                     top{};
+        f32                                     bottom{};
+    };
+    last_row_info last_row_{};
+
+    struct row_h_slot {
+        id  key{};
+        f32 height{};
+    };
+    std::array<row_h_slot, 256> row_h_cache_{};
+
+    struct hstack_cache_slot {
+        id                 key{};
+        u8                 count{};
+        f32                height{};
+        std::array<f32, 16> widths{};
+    };
+    std::array<hstack_cache_slot, 128> hstack_cache_{};
+
+    struct hstack_frame {
+        internal::layout_state saved{};
+        id                     key{};
+        f32                    origin_x{};
+        f32                    avail_w{};
+        f32                    top{};
+        f32                    gap{};
+        f32                    seeded_h{};
+        f32                    start_x{};
+        f32                    dyn_gap{};
+        f32                    cursor_x{};
+        f32                    measured_h{};
+        std::array<f32, 16>    widths{};
+        u8                     cur_index{};
+        u8                     cached_count{};
+        justify                mode{justify::start};
+        valign                 align_y{valign::center};
+        bool                   wrapped{};
+    };
+    std::array<hstack_frame, internal::max_row_depth> hstack_stack_{};
+    u32                                               hstack_depth_{};
 
     internal::id_stack       ids_;
     internal::style_stack    style_stack_;
@@ -420,6 +472,7 @@ struct context::impl {
     internal::hotkey_state hotkey_;
 
     internal::animation                   anim_;
+    internal::semantic_state              sem_;
 };
 
 namespace internal {

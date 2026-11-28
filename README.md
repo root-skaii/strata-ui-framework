@@ -8,29 +8,29 @@ A fast, zero-allocation-in-steady-state immediate-mode UI framework in modern C+
 
 [**Features**](#why-strata) · [**Screenshots**](#screenshots) · [**Backends**](#backends--platforms) · [**Benchmarks**](#benchmarks) · [**Quickstart**](#quickstart) · [**Build**](#build--test) · [**Docs**](#documentation)
 
-![Strata Guided Tour overview with live SDF surface preview, corner radius and acrylic blur controls, metrics, and chapter navigation](docs/screenshots/tour.png)
+![Strata Showcase overview with responsive two-pass layout, per-corner SDF geometry, live frame-budget plot, and syntax-highlighted C++23 code editor](docs/screenshots/home.png)
 
 ## Why strata?
 
 - **Zero heap traffic in steady state** - geometry buffers use reserved virtual memory (`vmem_array`) committed in 64 KiB chunks; unchanged frames hash identical and let hosts sleep (`ui.can_idle()`).
-- **Analytic SDF rendering & frosted glass** - one quad per rounded panel evaluates per-corner radii, linear/radial gradients, borders, soft shadows, and live backdrop blur directly in the shader.
+- **Universal per-corner SDF surfaces & refractive glass** - one quad per panel evaluates round, 45° chamfer, G2 squircle, scoop, or sharp corners per vertex, selective border sides, dashed strokes, Gaussian (`erf`) and inset shadows, gradients, and refractive frosted-glass blur directly in the shader.
+- **Two-pass Flexbox/Grid layout & motion** - zero-heap `layout_solver` with `@container`-style auto-fit grids (`grid_min_col`), responsive breakpoints, closed-form analytical springs (`animate_spring`), and 4-DOF FLIP transitions (`animate_rect`).
 - **Universal graphics & platform reach** - C++20 concept-driven backends (`D3D11`, `D3D12`, `OpenGL 3.3+`, `Vulkan`, `WebGPU/WASM`, `Metal`, `CPU software`, `Null`) with Win32, GLFW, and SDL3 platform adapters plus a ready-made multi-backend `strata::app` host.
-- **Built-in pro-tool widgets** - docking & tear-off multi-viewport OS windows, syntax-highlighted code editor (`Ctrl+/`, find/replace), node graph editor, interactive charts & heatmaps, timeline/sequencer, Bezier curve editor, property inspector grid, rich text, and 100k-row virtualized tables.
-- **Sharp text & vector icons everywhere** - optional single-channel SDF glyph baking (`font_config::sdf`), full UTF-8/RTL/IME support, and a built-in zero-dependency SVG path engine (`strata/svg.hpp`) with cross-platform vector UI icons.
-- **Lean static C++ footprint** - no exceptions, no RTTI, static library only, `<windows.h>` kept out of public headers.
+- **Built-in pro-tool widgets & semantic UX auditing** - docking & tear-off multi-viewport OS windows, syntax-highlighted code editor (`Ctrl+/`, find/replace), node graph editor, interactive charts & heatmaps, timeline/sequencer, Bezier curves, rich text, 100k-row virtualized tables, and an opt-in semantic UI tree with automated overlap/contrast auditing (`--audit`).
+- **Perceptual OKLCH theming & lean static footprint** - built-in OKLCH / APCA theme generator (`themes::generate`) with `.theme` hot-reload, SDF glyph baking, UTF-8/RTL/IME, zero-dependency SVG paths, no exceptions, no RTTI, static library only, `<windows.h>` kept out of public headers.
 
 ## Screenshots
 
-Captured from the shared modular showcase (`strata_sandbox --scene NAME --shot FILE` - identical UI runs live in the browser via WebGPU in [`web/`](web/)).
+Captured from the shared showcase (`strata_sandbox --scene NAME --theme THEME --shot FILE` - identical UI runs live in the browser via WebGPU in [`web/`](web/)).
 
-![Docking Studio](docs/screenshots/studio.png)
-**Docking Studio** - 3-panel dockable workspace with scene explorer, live PBR material viewport, tabbed node graph, and property inspector
+![Surface Studio - Prism Liquid Glass](docs/screenshots/surfaces_prism.png)
+**Surface Studio (Prism Liquid Glass)** - per-corner round, chamfer, G2 squircle, and scoop SDF shapes, selective borders, dashed strokes, recessed wells, inset neon glow, refractive frosted glass, analytical springs, and FLIP magic-move transitions
 
 | | |
 |---|---|
-| ![Telemetry & Data](docs/screenshots/telemetry.png)<br>**Telemetry & Data** - interactive multi-series charts, budget reference lines, histograms, 2D heatmaps, and 100k-row virtualized tables | ![Authoring & Shaders](docs/screenshots/authoring.png)<br>**Authoring & Shaders** - syntax-highlighted C++23 code editor (`Ctrl+/`, find/replace), PBR node graph, timeline sequencer, and Bezier curve editor |
-| ![Visuals & Frosted Glass](docs/screenshots/visuals.png)<br>**Visuals & Frosted Glass** - analytic SDF gradients, antialiased vector paths, live acrylic backdrop blur (`glass` theme), SVG icons, and rich UTF-8/RTL text | ![Workflow & Pickers](docs/screenshots/productivity.png)<br>**Workflow & Pickers** - Kanban drag & drop, color token drop targets, editable date/time pickers, closable/reorderable tabs, and rebindable shortcuts |
-| ![Command Palette](docs/screenshots/palette.png)<br>**Command Palette** - `Ctrl+Shift+P` fuzzy action search with multi-key chords over the docked studio workspace | ![Component Gallery](docs/screenshots/gallery.png)<br>**Component Gallery** - searchable, categorized module browser; new feature modules drop into `showcase/modules/` and appear on desktop and WebGPU automatically |
+| ![Home Light](docs/screenshots/home_light.png)<br>**Home (Light Theme)** - adaptive light polarity, live frame-budget telemetry curve, one-click theme switcher, and live syntax-highlighted C++23 code editor | ![Surface Studio - Tactical HUD](docs/screenshots/surfaces_tactical.png)<br>**Surface Studio (Tactical HUD)** - chamfered corners with sharp top-right mask (`corners::tl \| corners::br \| corners::bl`), Gaussian shadows, and live scoped `ui.with_corners()` overrides |
+| ![Responsive Layouts](docs/screenshots/layouts.png)<br>**Responsive Layouts (Nord)** - two-pass `layout_solver` with auto-fit grid columns (`grid_min_col`), live simulated container width, sidebar splits, and centered sheets | ![Docking Studio](docs/screenshots/docking.png)<br>**Docking Studio (Tactical)** - drag-and-drop split/tab/float workspace with scene hierarchy, viewport, and property inspector |
+| ![Core Controls](docs/screenshots/controls.png)<br>**Core Controls (Dracula)** - switches, sliders, range sliders, drag vectors, rotary knobs, color pickers, tags, collapsible trees, and sortable virtualized tables | ![Theme Lab](docs/screenshots/themes.png)<br>**Theme Lab (Obsidian)** - 12 built-in themes plus an interactive Custom Theme Builder with live preview and `.theme` config export |
 
 ## Backends & platforms
 
@@ -126,7 +126,7 @@ Key CMake options (`-D<OPT>=ON|OFF`):
 ```text
 strata/     static library (strata::strata) + optional app host (strata::app)
 examples/   standalone FetchContent starter projects (minimal_app, minimal_overlay)
-showcase/   shared modular showcase library (strata_showcase: 12 feature panels, desktop + web)
+showcase/   shared showcase library (strata_showcase: Home, Layouts, Surfaces, Controls, Themes; desktop + web)
 sandbox/    desktop showcase host & test harness (D3D11, D3D12, OpenGL, Vulkan, software, VR)
 web/        browser WebGPU + WASM live showcase (shares strata_showcase, with CPU software fallback)
 overlay/    in-game overlays (DXGI D3D11/12, OpenGL IAT, Vulkan explicit layer, injector)

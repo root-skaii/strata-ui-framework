@@ -22,6 +22,32 @@ constexpr u16 shape_flag = 0x8000; // bit 15 of vertex.v marks a shape quad; the
 
 [[nodiscard]] f32 dist2(vec2 a, vec2 b) noexcept { return dot(a - b, a - b); }
 
+// packs shape flags into shape_record::gradient_kind (exact IEEE-754 integer up to 24 bits):
+//   bit 0:      radial gradient
+//   bits 1..8:  per-corner corner_kind (2 bits each, tl..bl)
+//   bit 9:      gaussian erf shadow
+//   bit 10:     optical glass backdrop refraction
+//   bit 11:     selective border mask active (0 = all sides)
+//   bits 12..15: border_sides (top, right, bottom, left)
+//   bit 16:     inset shadow / inner glow
+[[nodiscard]] constexpr f32 pack_shape_flags(bool radial, const corner_kinds& ck, bool gaussian_shadow, bool refract,
+                                             border_sides edges = border_sides::all, bool inset_shadow = false) noexcept
+{
+    u32 bits = radial ? 1u : 0u;
+    bits |= (static_cast<u32>(ck[0]) & 3u) << 1u;
+    bits |= (static_cast<u32>(ck[1]) & 3u) << 3u;
+    bits |= (static_cast<u32>(ck[2]) & 3u) << 5u;
+    bits |= (static_cast<u32>(ck[3]) & 3u) << 7u;
+    if (gaussian_shadow)           { bits |= 512u; }
+    if (refract)                   { bits |= 1024u; }
+    if (edges != border_sides::all) {
+        bits |= 2048u;
+        bits |= (static_cast<u32>(edges) & 0xfu) << 12u;
+    }
+    if (inset_shadow)              { bits |= 65536u; }
+    return static_cast<f32>(bits);
+}
+
 } // namespace
 
 vec2 gradient_direction(f32 degrees) noexcept
@@ -255,16 +281,16 @@ void draw_list::shape(const rect& r, const shape_style& st)
     }
 
     const bool has_fill   = st.fill_top.a != 0 || st.fill_bottom.a != 0;
-    const bool has_border = st.border.a != 0 && st.border_width > 0.0f;
+    const bool has_border = st.border.a != 0 && st.border_width > 0.0f && st.border_edges != border_sides::none;
     const bool has_shadow = st.shadow.a != 0 && st.shadow_blur > 0.0f;
     if (!has_fill && !has_border && !has_shadow) {
         return;
     }
 
-    // the quad must cover the antialiasing skirt (one physical pixel) and the whole shadow
+    // the quad must cover the antialiasing skirt (one physical pixel) and any outer drop shadow
     const f32 s = scale_;
     f32 margin = 1.0f / s;
-    if (has_shadow) {
+    if (has_shadow && !st.inset_shadow) {
         margin = std::max(margin, st.shadow_blur + std::max(std::abs(st.shadow_offset.x), std::abs(st.shadow_offset.y)) + 1.0f / s);
     }
     const rect bounds = r.expanded(margin);
@@ -293,15 +319,15 @@ void draw_list::shape(const rect& r, const shape_style& st)
     rec->shadow_blur   = has_shadow ? st.shadow_blur * s : 0.0f;
     rec->shadow_offset = st.shadow_offset * s;
     rec->gradient_dir  = normalized_or(st.gradient_dir, {0.0f, 1.0f});
-    rec->gradient_kind = st.radial ? 1.0f : 0.0f;
-    rec->extra         = 0.0f;
+    rec->gradient_kind = pack_shape_flags(st.radial, st.corner_style, st.gaussian_shadow, false, st.border_edges, st.inset_shadow);
+    rec->extra         = has_border && st.border_dash > 0.0f ? std::max(st.border_dash * s, 2.0f) : 0.0f;
 
     if (!emit_quad_for(bounds, index, color{255, 255, 255, 255})) {
         shapes_.shrink(1);
     }
 }
 
-void draw_list::image(const rect& r, texture_id tex, vec2 uv0, vec2 uv1, color tint, const std::array<f32, 4>& radius)
+void draw_list::image(const rect& r, texture_id tex, vec2 uv0, vec2 uv1, color tint, const std::array<f32, 4>& radius, corner_kinds kinds)
 {
     if (tex == 0 || tint.a == 0 || r.empty()) {
         return;
@@ -333,7 +359,7 @@ void draw_list::image(const rect& r, texture_id tex, vec2 uv0, vec2 uv1, color t
     rec->shadow_blur   = uv1.y;
     rec->shadow_offset = uv0;
     rec->gradient_dir  = {0.0f, 1.0f};
-    rec->gradient_kind = 0.0f;
+    rec->gradient_kind = pack_shape_flags(false, kinds, false, false);
     rec->extra         = 0.0f;
 
     texture_ = tex;
@@ -345,7 +371,7 @@ void draw_list::image(const rect& r, texture_id tex, vec2 uv0, vec2 uv1, color t
 }
 
 void draw_list::backdrop(const rect& r, f32 blur_radius, color tint, const std::array<f32, 4>& radius, f32 noise, f32 saturation,
-                         f32 brightness)
+                         f32 brightness, corner_kinds kinds, bool refract)
 {
     if (r.empty()) {
         return;
@@ -378,7 +404,7 @@ void draw_list::backdrop(const rect& r, f32 blur_radius, color tint, const std::
     rec->shadow_blur   = 0.0f;
     rec->shadow_offset = {std::clamp(saturation, 0.0f, 4.0f), std::clamp(brightness, 0.0f, 3.0f)}; // (no shadow: free to carry these)
     rec->gradient_dir  = {0.0f, 1.0f};
-    rec->gradient_kind = 0.0f;
+    rec->gradient_kind = pack_shape_flags(false, kinds, false, refract);
     rec->extra         = std::clamp(noise, 0.0f, 1.0f);
 
     blur_ = std::max(blur_radius * s, 0.5f);
@@ -536,7 +562,7 @@ void draw_list::fill_convex_aa(std::span<const vec2> logical_pts, color c) noexc
     }
 }
 
-void draw_list::rect_filled(const rect& r, color c, f32 rounding, corners which)
+void draw_list::rect_filled(const rect& r, color c, f32 rounding, corners which, corner_kinds kinds)
 {
     if (c.a == 0 || r.empty() || !clip_.overlaps(r)) {
         return;
@@ -549,9 +575,28 @@ void draw_list::rect_filled(const rect& r, color c, f32 rounding, corners which)
     }
 
     shape_style st;
-    st.radius      = radii(rounding, which);
-    st.fill_top    = c;
-    st.fill_bottom = c;
+    st.radius       = radii(rounding, which);
+    st.corner_style = kinds;
+    st.fill_top     = c;
+    st.fill_bottom  = c;
+    shape(r, st);
+}
+
+void draw_list::rect_filled(const rect& r, color c, const std::array<f32, 4>& radius, corner_kinds kinds)
+{
+    if (c.a == 0 || r.empty() || !clip_.overlaps(r)) {
+        return;
+    }
+    const f32 max_r = std::max({radius[0], radius[1], radius[2], radius[3]});
+    if (max_r * scale_ < 0.5f) {
+        add_quad(r, c, c, c, c);
+        return;
+    }
+    shape_style st;
+    st.radius       = radius;
+    st.corner_style = kinds;
+    st.fill_top     = c;
+    st.fill_bottom  = c;
     shape(r, st);
 }
 
@@ -591,7 +636,7 @@ void draw_list::rect_gradient_radial(const rect& r, color inner, color outer, f3
     shape(r, st);
 }
 
-void draw_list::rect_outline(const rect& r, color c, f32 rounding, f32 thickness, corners which)
+void draw_list::rect_outline(const rect& r, color c, f32 rounding, f32 thickness, corners which, corner_kinds kinds)
 {
     if (c.a == 0 || thickness <= 0.0f || r.empty() || !clip_.overlaps(r)) {
         return;
@@ -611,6 +656,25 @@ void draw_list::rect_outline(const rect& r, color c, f32 rounding, f32 thickness
 
     shape_style st;
     st.radius       = radii(rounding, which);
+    st.corner_style = kinds;
+    st.border       = c;
+    st.border_width = thickness;
+    shape(r, st);
+}
+
+void draw_list::rect_outline(const rect& r, color c, const std::array<f32, 4>& radius, f32 thickness, corner_kinds kinds)
+{
+    if (c.a == 0 || thickness <= 0.0f || r.empty() || !clip_.overlaps(r)) {
+        return;
+    }
+    const f32 max_r = std::max({radius[0], radius[1], radius[2], radius[3]});
+    if (max_r * scale_ < 0.5f) {
+        rect_outline(r, c, 0.0f, thickness, corners::none);
+        return;
+    }
+    shape_style st;
+    st.radius       = radius;
+    st.corner_style = kinds;
     st.border       = c;
     st.border_width = thickness;
     shape(r, st);
@@ -716,7 +780,7 @@ void draw_list::polyline(std::span<const vec2> points, color col, f32 thickness,
     if (n == 2) { closed = false; }
 
     const f32 half = std::max(thickness * scale_, 1.0f) * 0.5f;
-    const f32 pad  = half + 1.0f;
+    const f32 pad  = half + 1.25f;
     if (!phys_clip_.overlaps(rect{{lo.x - pad, lo.y - pad}, {hi.x + pad, hi.y + pad}})) {
         return;
     }
@@ -730,8 +794,9 @@ void draw_list::polyline(std::span<const vec2> points, color col, f32 thickness,
 
     const color solid = fade(col);
     const color clear = solid.scaled_alpha(0.0f);
-    const f32   inner = std::max(half - 0.5f, 0.0f);
-    const f32   outer = half + 0.5f;
+    // 1.5 px asymmetric fringe reduces sRGB subpixel roping on shallow/moving lines
+    const f32   inner = std::max(half - 0.55f, 0.0f);
+    const f32   outer = half + 0.95f;
 
     // the mitre at point i depends only on its two segments, so a point emitted by two runs is identical in both
     const auto mitre = [&](u32 i) noexcept {
@@ -793,7 +858,11 @@ void draw_list::bezier_cubic(vec2 p0, vec2 p1, vec2 p2, vec2 p3, color c, f32 th
     constexpr u32 max_segments = 128;
     if (segments == 0) {
         const f32 len = (std::sqrt(dist2(p0, p1)) + std::sqrt(dist2(p1, p2)) + std::sqrt(dist2(p2, p3))) * scale_;
-        segments = static_cast<u32>(std::clamp(len / 6.0f + 4.0f, 4.0f, static_cast<f32>(max_segments)));
+        // power-of-two tiers keep vertex positions stable while endpoints move
+        if (len < 48.0f)       { segments = 16; }
+        else if (len < 120.0f) { segments = 32; }
+        else if (len < 300.0f) { segments = 64; }
+        else                   { segments = max_segments; }
     }
     segments = std::min(segments, max_segments);
 

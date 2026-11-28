@@ -115,22 +115,91 @@ fn encode_output(premul : vec4<f32>) -> vec4<f32> {
     return vec4<f32>(encode_rgb(premul.rgb / premul.a) * premul.a, premul.a);
 }
 
-fn sd_round_box(p : vec2<f32>, half_size : vec2<f32>, r : vec4<f32>) -> f32 {
+fn fast_erf(x : f32) -> f32 {
+    let s  = sign(x);
+    let a  = abs(x);
+    let t  = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;
+    let t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+fn sd_shape_box(p : vec2<f32>, half_size : vec2<f32>, r : vec4<f32>, flags : u32) -> f32 {
     var rr : f32;
+    var ck : u32;
     if (p.x > 0.0) {
-        rr = select(r.y, r.z, p.y > 0.0);
+        if (p.y > 0.0) { rr = r.z; ck = (flags >> 5u) & 3u; }
+        else           { rr = r.y; ck = (flags >> 3u) & 3u; }
     } else {
-        rr = select(r.x, r.w, p.y > 0.0);
+        if (p.y > 0.0) { rr = r.w; ck = (flags >> 7u) & 3u; }
+        else           { rr = r.x; ck = (flags >> 1u) & 3u; }
     }
     let q = abs(p) - half_size + vec2<f32>(rr);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
+    if (rr <= 0.0 || ck == 0u) {
+        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - rr;
+    }
+    if (ck == 1u) {
+        let a      = max(q.x, q.y);
+        let b      = min(q.x, q.y);
+        let d_diag = (a + b - rr) * 0.70710678;
+        if (a <= rr && a + b <= rr) { return max(a - rr, d_diag); }
+        if (a - b <= rr)            { return d_diag; }
+        return length(vec2<f32>(a - rr, max(b, 0.0)));
+    }
+    if (ck == 2u) {
+        if (q.x > 0.0 && q.y > 0.0) {
+            let u2 = q.x * q.x; let v2 = q.y * q.y;
+            let u4 = u2 * u2;   let v4 = v2 * v2;
+            let g  = sqrt(sqrt(u4 + v4));
+            let gl = sqrt(u4 * u2 + v4 * v2) / max(g * g * g, 1.0e-6);
+            return (g - rr) / max(gl, 0.84);
+        }
+        return max(q.x, q.y) - rr;
+    }
+    if (q.x <= rr && q.y <= rr) {
+        return max(max(q.x - rr, q.y - rr), rr - length(vec2<f32>(rr, rr) - q));
+    }
+    if (q.x <= 0.0) { return q.y - rr; }
+    if (q.y <= 0.0) { return q.x - rr; }
+    if (q.x > q.y)  { return length(vec2<f32>(q.x - rr, q.y)); }
+    return length(vec2<f32>(q.x, q.y - rr));
+}
+
+fn border_dash_mask(p : vec2<f32>, half_size : vec2<f32>, period : f32) -> f32 {
+    let np = abs(p) / max(half_size, vec2<f32>(1.0e-3));
+    var perim : f32;
+    if (np.y >= np.x) {
+        perim = select(2.0 * half_size.x + 2.0 * half_size.y + (half_size.x - p.x), p.x + half_size.x, p.y < 0.0);
+    } else {
+        perim = select(4.0 * half_size.x + 2.0 * half_size.y + (half_size.y - p.y), 2.0 * half_size.x + (p.y + half_size.y), p.x >= 0.0);
+    }
+    let u = fract(perim / period + 0.25) - 0.5;
+    return clamp(0.5 - (abs(u) - 0.25) * period, 0.0, 1.0);
 }
 
 fn shade_shape(s : Shape, pixel : vec2<f32>) -> vec4<f32> {
+    let flags = u32(s.gradient_kind + 0.5);
     let p = pixel - s.center;
-    let d = sd_round_box(p, s.half_size, s.radius);
+    let d = sd_shape_box(p, s.half_size, s.radius, flags);
     let outer = clamp(0.5 - d, 0.0, 1.0);
-    let inner = select(outer, clamp(0.5 - (d + s.border_width), 0.0, 1.0), s.border_width > 0.0);
+    var ring_cov = 0.0;
+    if (s.border_width > 0.0) {
+        if ((flags & 2048u) != 0u) {
+            let bw = s.border_width;
+            var side = 0.0;
+            if ((flags & 4096u)  != 0u) { side = max(side, clamp(0.5 - (p.y + s.half_size.y - bw), 0.0, 1.0)); }
+            if ((flags & 8192u)  != 0u) { side = max(side, clamp(0.5 - (s.half_size.x - bw - p.x), 0.0, 1.0)); }
+            if ((flags & 16384u) != 0u) { side = max(side, clamp(0.5 - (s.half_size.y - bw - p.y), 0.0, 1.0)); }
+            if ((flags & 32768u) != 0u) { side = max(side, clamp(0.5 - (p.x + s.half_size.x - bw), 0.0, 1.0)); }
+            ring_cov = side * outer;
+        } else {
+            let inner = clamp(0.5 - (d + s.border_width), 0.0, 1.0);
+            ring_cov = max(outer - inner, 0.0);
+        }
+        if (s.extra > 0.0 && ring_cov > 0.0) {
+            ring_cov = ring_cov * border_dash_mask(p, s.half_size, s.extra);
+        }
+    }
+    let fill_cov = max(outer - ring_cov, 0.0);
 
     var fill = unpack_color(s.fill_top);
     if (s.fill_top != s.fill_bottom) {
@@ -138,20 +207,35 @@ fn shade_shape(s : Shape, pixel : vec2<f32>) -> vec4<f32> {
         let t = select(
             clamp(dot(p, s.gradient_dir) / extent + 0.5, 0.0, 1.0),
             clamp(length(p / max(s.half_size, vec2<f32>(1.0e-3))), 0.0, 1.0),
-            s.gradient_kind > 0.5
+            (flags & 1u) != 0u
         );
         fill = mix(fill, unpack_color(s.fill_bottom), t);
     }
 
-    var res = vec4<f32>(fill.rgb * fill.a, fill.a) * inner;
-    if (s.border_width > 0.0) {
-        let edge = unpack_color(s.border_color);
-        res = res + vec4<f32>(edge.rgb * edge.a, edge.a) * max(outer - inner, 0.0);
-    }
+    var res = vec4<f32>(fill.rgb * fill.a, fill.a) * fill_cov;
     let sh = unpack_color(s.shadow_color);
-    if (sh.a > 0.0 && s.shadow_blur > 0.0) {
-        let ds = sd_round_box(p - s.shadow_offset, s.half_size, s.radius);
-        let k  = 1.0 - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
+    let inset = (flags & 65536u) != 0u;
+    if (inset && sh.a > 0.0 && s.shadow_blur > 0.0 && fill_cov > 0.0) {
+        let ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        let k  = select(
+            smoothstep(-s.shadow_blur, 0.0, ds),
+            0.5 * (1.0 + fast_erf((ds + s.shadow_blur * 0.25) / max(s.shadow_blur * 0.45, 0.5))),
+            (flags & 512u) != 0u
+        );
+        let sa = sh.a * k * fill_cov;
+        res = vec4<f32>(sh.rgb * sa, sa) + res * (1.0 - sa);
+    }
+    if (ring_cov > 0.0) {
+        let edge = unpack_color(s.border_color);
+        res = res + vec4<f32>(edge.rgb * edge.a, edge.a) * ring_cov;
+    }
+    if (!inset && sh.a > 0.0 && s.shadow_blur > 0.0) {
+        let ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        let k  = select(
+            1.0 - smoothstep(-s.shadow_blur, s.shadow_blur, ds),
+            0.5 * (1.0 - fast_erf(ds / max(s.shadow_blur * 0.45, 0.5))),
+            (flags & 512u) != 0u
+        );
         let sa = sh.a * k * (1.0 - outer);
         res = res + vec4<f32>(sh.rgb * sa, sa) * (1.0 - res.a);
     }
@@ -181,8 +265,9 @@ fn ps_main(i : VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn ps_image(i : VsOut) -> @location(0) vec4<f32> {
     let s = u_shapes[i.shape_idx];
+    let flags = u32(s.gradient_kind + 0.5);
     let p = i.pos.xy + u_xform.view_origin.xy - s.center;
-    let cov = clamp(0.5 - sd_round_box(p, s.half_size, s.radius), 0.0, 1.0);
+    let cov = clamp(0.5 - sd_shape_box(p, s.half_size, s.radius, flags), 0.0, 1.0);
     let t = clamp(p / (2.0 * s.half_size) + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     let uv0 = s.shadow_offset;
     let uv1 = vec2<f32>(s.border_width, s.shadow_blur);

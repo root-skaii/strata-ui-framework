@@ -126,44 +126,153 @@ float4 encode_output(float4 premul)
     return float4(encode_rgb(premul.rgb / premul.a) * premul.a, premul.a);
 }
 
-// signed distance (pixels) to a box with per-corner radii; y down
-float sd_round_box(float2 p, float2 half_size, float4 r)
+float fast_erf(float x)
 {
-    float rr = p.x > 0.0f ? (p.y > 0.0f ? r.z : r.y) : (p.y > 0.0f ? r.w : r.x);
+    float s  = sign(x);
+    float a  = abs(x);
+    float t  = 1.0f + (0.278393f + (0.230389f + 0.078108f * a * a) * a) * a;
+    float t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+// signed distance (pixels) to a box with per-corner radii and per-corner style; y down
+// flags: bit 0 radial, bits 1..8 per-corner kind (0 round, 1 chamfer, 2 squircle, 3 scoop), bit 9 erf shadow, bit 10 refract
+float sd_shape_box(float2 p, float2 half_size, float4 r, uint flags)
+{
+    float rr;
+    uint  ck;
+    if (p.x > 0.0f)
+    {
+        if (p.y > 0.0f) { rr = r.z; ck = (flags >> 5u) & 3u; }
+        else            { rr = r.y; ck = (flags >> 3u) & 3u; }
+    }
+    else
+    {
+        if (p.y > 0.0f) { rr = r.w; ck = (flags >> 7u) & 3u; }
+        else            { rr = r.x; ck = (flags >> 1u) & 3u; }
+    }
+    if (rr <= 0.0f || ck == 0u)
+    {
+        float2 q = abs(p) - half_size + rr;
+        return min(max(q.x, q.y), 0.0f) + length(max(q, 0.0f)) - rr;
+    }
     float2 q = abs(p) - half_size + rr;
-    return min(max(q.x, q.y), 0.0f) + length(max(q, 0.0f)) - rr;
+    if (ck == 1u) // chamfer (45-degree straight bevel)
+    {
+        float a      = max(q.x, q.y);
+        float b      = min(q.x, q.y);
+        float d_diag = (a + b - rr) * 0.70710678f;
+        if (a <= rr && a + b <= rr) { return max(a - rr, d_diag); }
+        if (a - b <= rr)            { return d_diag; }
+        return length(float2(a - rr, max(b, 0.0f)));
+    }
+    if (ck == 2u) // squircle (continuous-curvature L4 superellipse)
+    {
+        if (q.x > 0.0f && q.y > 0.0f)
+        {
+            float u2 = q.x * q.x, v2 = q.y * q.y;
+            float u4 = u2 * u2,   v4 = v2 * v2;
+            float g  = sqrt(sqrt(u4 + v4));
+            float gl = sqrt(u4 * u2 + v4 * v2) / max(g * g * g, 1.0e-6f);
+            return (g - rr) / max(gl, 0.84f);
+        }
+        return max(q.x, q.y) - rr;
+    }
+    // scoop (concave inward circular notch)
+    if (q.x <= rr && q.y <= rr)
+    {
+        return max(max(q.x - rr, q.y - rr), rr - length(float2(rr, rr) - q));
+    }
+    if (q.x <= 0.0f) { return q.y - rr; }
+    if (q.y <= 0.0f) { return q.x - rr; }
+    return q.x > q.y ? length(float2(q.x - rr, q.y)) : length(float2(q.x, q.y - rr));
+}
+
+float border_dash_mask(float2 p, float2 half_size, float period)
+{
+    float2 np = abs(p) / max(half_size, 1.0e-3f);
+    float  perim;
+    if (np.y >= np.x)
+    {
+        perim = p.y < 0.0f ? (p.x + half_size.x) : (2.0f * half_size.x + 2.0f * half_size.y + (half_size.x - p.x));
+    }
+    else
+    {
+        perim = p.x >= 0.0f ? (2.0f * half_size.x + (p.y + half_size.y))
+                            : (4.0f * half_size.x + 2.0f * half_size.y + (half_size.y - p.y));
+    }
+    float u = frac(perim / period + 0.25f) - 0.5f;
+    return saturate(0.5f - (abs(u) - 0.25f) * period);
 }
 
 float4 shade_shape(shape s, float2 pixel)
 {
-    float2 p = pixel - s.center;
-    float  d = sd_round_box(p, s.half_size, s.radius);
+    uint   flags = (uint)(s.gradient_kind + 0.5f);
+    float2 p     = pixel - s.center;
+    float  d     = sd_shape_box(p, s.half_size, s.radius, flags);
 
-    float outer = saturate(0.5f - d);
-    float inner = s.border_width > 0.0f ? saturate(0.5f - (d + s.border_width)) : outer;
+    float outer    = saturate(0.5f - d);
+    float ring_cov = 0.0f;
+    if (s.border_width > 0.0f)
+    {
+        if ((flags & 2048u) != 0u)
+        {
+            float bw   = s.border_width;
+            float side = 0.0f;
+            if ((flags & 4096u)  != 0u) { side = max(side, saturate(0.5f - (p.y + s.half_size.y - bw))); }
+            if ((flags & 8192u)  != 0u) { side = max(side, saturate(0.5f - (s.half_size.x - bw - p.x))); }
+            if ((flags & 16384u) != 0u) { side = max(side, saturate(0.5f - (s.half_size.y - bw - p.y))); }
+            if ((flags & 32768u) != 0u) { side = max(side, saturate(0.5f - (p.x + s.half_size.x - bw))); }
+            ring_cov = side * outer;
+        }
+        else
+        {
+            float inner = saturate(0.5f - (d + s.border_width));
+            ring_cov    = max(outer - inner, 0.0f);
+        }
+        if (s.extra > 0.0f && ring_cov > 0.0f)
+        {
+            ring_cov *= border_dash_mask(p, s.half_size, s.extra);
+        }
+    }
+    float fill_cov = max(outer - ring_cov, 0.0f);
 
     // linear gradient along gradient_dir, or radial from centre to edge (skipped for solid fills: uniform across the quad)
     float4 fill = unpack_color(s.fill_top);
     if (s.fill_top != s.fill_bottom)
     {
         float extent = max(abs(s.gradient_dir.x) * 2.0f * s.half_size.x + abs(s.gradient_dir.y) * 2.0f * s.half_size.y, 1.0e-3f);
-        float t      = s.gradient_kind > 0.5f ? saturate(length(p / max(s.half_size, 1.0e-3f)))
-                                              : saturate(dot(p, s.gradient_dir) / extent + 0.5f);
+        float t      = (flags & 1u) != 0u ? saturate(length(p / max(s.half_size, 1.0e-3f)))
+                                          : saturate(dot(p, s.gradient_dir) / extent + 0.5f);
         fill = lerp(fill, unpack_color(s.fill_bottom), t);
     }
 
-    float4 result = float4(fill.rgb * fill.a, fill.a) * inner;
-    if (s.border_width > 0.0f)
+    float4 result = float4(fill.rgb * fill.a, fill.a) * fill_cov;
+
+    float4 sh    = unpack_color(s.shadow_color);
+    bool   inset = (flags & 65536u) != 0u;
+    if (inset && sh.a > 0.0f && s.shadow_blur > 0.0f && fill_cov > 0.0f)
     {
-        float4 edge = unpack_color(s.border_color);
-        result += float4(edge.rgb * edge.a, edge.a) * max(outer - inner, 0.0f);
+        float ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        float k  = (flags & 512u) != 0u
+                       ? 0.5f * (1.0f + fast_erf((ds + s.shadow_blur * 0.25f) / max(s.shadow_blur * 0.45f, 0.5f)))
+                       : smoothstep(-s.shadow_blur, 0.0f, ds);
+        float sa = sh.a * k * fill_cov;
+        result   = float4(sh.rgb * sa, sa) + result * (1.0f - sa);
     }
 
-    float4 sh = unpack_color(s.shadow_color);
-    if (sh.a > 0.0f && s.shadow_blur > 0.0f)
+    if (ring_cov > 0.0f)
     {
-        float ds = sd_round_box(p - s.shadow_offset, s.half_size, s.radius);
-        float k  = 1.0f - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
+        float4 edge = unpack_color(s.border_color);
+        result += float4(edge.rgb * edge.a, edge.a) * ring_cov;
+    }
+
+    if (!inset && sh.a > 0.0f && s.shadow_blur > 0.0f)
+    {
+        float ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        float k  = (flags & 512u) != 0u
+                       ? 0.5f * (1.0f - fast_erf(ds / max(s.shadow_blur * 0.45f, 0.5f)))
+                       : 1.0f - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
         float sa = sh.a * k * (1.0f - outer);   // never under the shape itself
         result += float4(sh.rgb * sa, sa) * (1.0f - result.a);
     }
@@ -196,9 +305,10 @@ float4 ps_main(ps_input i) : SV_Target
 // the rounded box gives coverage.
 float4 ps_image(ps_input i) : SV_Target
 {
-    shape  s   = shapes[i.shape_index];
-    float2 p   = i.pos.xy + view.xy - s.center;
-    float  cov = saturate(0.5f - sd_round_box(p, s.half_size, s.radius));
+    shape  s     = shapes[i.shape_index];
+    uint   flags = (uint)(s.gradient_kind + 0.5f);
+    float2 p     = i.pos.xy + view.xy - s.center;
+    float  cov   = saturate(0.5f - sd_shape_box(p, s.half_size, s.radius, flags));
 
     float2 t    = saturate(p / (2.0f * s.half_size) + 0.5f);
     float2 uv0  = s.shadow_offset;
@@ -216,20 +326,51 @@ float4 ps_image(ps_input i) : SV_Target
     return encode_output(float4(c.rgb * a, a));
 }
 
-// frosted glass: blurred frame in a rounded box, mixed with the tint (fill_top) and grain. opaque where coverage is 1.
+// frosted glass: blurred frame in a shaped box, mixed with the tint (fill_top) and grain; optional bevel refraction.
 float4 ps_backdrop(ps_input i) : SV_Target
 {
-    shape  s   = shapes[i.shape_index];
-    float2 p   = i.pos.xy + view.xy - s.center;
-    float  cov = saturate(0.5f - sd_round_box(p, s.half_size, s.radius));
+    shape  s     = shapes[i.shape_index];
+    uint   flags = (uint)(s.gradient_kind + 0.5f);
+    float2 p     = i.pos.xy + view.xy - s.center;
+    float  d     = sd_shape_box(p, s.half_size, s.radius, flags);
+    float  cov   = saturate(0.5f - d);
 
-    float2 uv   = min(i.pos.xy / bp0.xy * bp0.zw, bp1.zw);
+    float2 uv  = min(i.pos.xy / bp0.xy * bp0.zw, bp1.zw);
+    float  rim = 0.0f;
+    if ((flags & 1024u) != 0u)
+    {
+        float bevel = clamp(min(s.half_size.x, s.half_size.y) * 0.28f, 6.0f, 22.0f);
+        if (d > -bevel && d < 1.0f)
+        {
+            float2 n = float2(
+                sd_shape_box(p + float2(1.0f, 0.0f), s.half_size, s.radius, flags) -
+                sd_shape_box(p - float2(1.0f, 0.0f), s.half_size, s.radius, flags),
+                sd_shape_box(p + float2(0.0f, 1.0f), s.half_size, s.radius, flags) -
+                sd_shape_box(p - float2(0.0f, 1.0f), s.half_size, s.radius, flags));
+            float nl = length(n);
+            if (nl > 1.0e-4f)
+            {
+                n /= nl;
+                float edge_t = smoothstep(-bevel, 0.0f, d);
+                float2 shift = -n * (edge_t * edge_t * 10.0f) / max(bp0.xy, 1.0f) * bp0.zw;
+                uv = clamp(uv + shift, float2(0.0f, 0.0f), bp1.zw);
+                float light = max(dot(n, float2(-0.55f, -0.835f)), 0.0f);
+                rim = edge_t * edge_t * edge_t * (0.16f + 0.42f * light);
+            }
+        }
+    }
+
     float3 bg   = blur_src.SampleLevel(sampler0, uv, 0.0f).rgb;
     float  lum  = dot(bg, float3(0.2126f, 0.7152f, 0.0722f));
     bg = lerp(float3(lum, lum, lum), bg, s.shadow_offset.x) * s.shadow_offset.y; // saturation, brightness
     bg = output.x < 1.5f ? saturate(bg) : max(bg, 0.0f);                       // (scRGB goes past 1)
     float4 tint = unpack_color(s.fill_top);
     float3 rgb  = lerp(bg, encode_rgb(tint.rgb), tint.a); // (bg is already in target encoding)
+    if (rim > 0.0f)
+    {
+        rgb += encode_rgb(float3(1.0f, 1.0f, 1.0f)) * rim;
+        if (output.x < 1.5f) { rgb = saturate(rgb); }
+    }
 
     float grain = frac(sin(dot(i.pos.xy, float2(12.9898f, 78.233f))) * 43758.5453f) - 0.5f;
     rgb = max(rgb + grain * s.extra * 0.5f, 0.0f); // (not saturated: scRGB goes past 1)

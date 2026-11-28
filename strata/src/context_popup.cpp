@@ -217,14 +217,16 @@ bool context::begin_drag_source()
     const rect panel = rect::from_size(pos, size);
 
     shape_style body;
-    body.radius        = radii(m_->style_.rounding * 0.7f);
-    body.fill_top      = color{m_->style_.window_bg.r, m_->style_.window_bg.g, m_->style_.window_bg.b, 235};
-    body.fill_bottom   = body.fill_top;
-    body.border        = m_->style_.accent.scaled_alpha(0.7f);
-    body.border_width  = m_->style_.border_width;
-    body.shadow        = m_->style_.shadow;
-    body.shadow_blur   = m_->style_.shadow_blur * 0.6f;
-    body.shadow_offset = {0.0f, m_->style_.shadow_blur * 0.25f};
+    body.radius          = m_->style_.corner_radii(m_->style_.rounding * 0.7f);
+    body.corner_style    = m_->style_.corner_styles();
+    body.fill_top        = color{m_->style_.window_bg.r, m_->style_.window_bg.g, m_->style_.window_bg.b, 235};
+    body.fill_bottom     = body.fill_top;
+    body.border          = m_->style_.accent.scaled_alpha(0.7f);
+    body.border_width    = m_->style_.border_width;
+    body.shadow          = m_->style_.shadow;
+    body.shadow_blur     = m_->style_.shadow_blur * 0.6f;
+    body.shadow_offset   = {0.0f, m_->style_.shadow_blur * 0.25f};
+    body.gaussian_shadow = m_->style_.gaussian_shadow;
     m_->dl_.shape(panel, body);
     m_->dl_.push_clip(panel);
 
@@ -324,14 +326,16 @@ bool internal::begin_popup_at(context& ui, id key, const rect& anchor, vec2 size
     m.dl_.push_clip_absolute({{0.0f, 0.0f}, m.display_});
 
     shape_style body;
-    body.radius        = radii(m.style_.rounding * 0.8f);
-    body.fill_top      = color{m.style_.window_bg.r, m.style_.window_bg.g, m.style_.window_bg.b, 255};
-    body.fill_bottom   = color{m.style_.window_bg.r, m.style_.window_bg.g, m.style_.window_bg.b, 255};
-    body.border        = m.style_.border;
-    body.border_width  = m.style_.border_width;
-    body.shadow        = m.style_.shadow;
-    body.shadow_blur   = m.style_.shadow_blur * 0.8f;
-    body.shadow_offset = {0.0f, m.style_.shadow_blur * 0.3f};
+    body.radius          = m.style_.corner_radii(m.style_.rounding * 0.8f);
+    body.corner_style    = m.style_.corner_styles();
+    body.fill_top        = color{m.style_.window_bg.r, m.style_.window_bg.g, m.style_.window_bg.b, 255};
+    body.fill_bottom     = color{m.style_.window_bg.r, m.style_.window_bg.g, m.style_.window_bg.b, 255};
+    body.border          = m.style_.border;
+    body.border_width    = m.style_.border_width;
+    body.shadow          = m.style_.shadow;
+    body.shadow_blur     = m.style_.shadow_blur * 0.8f;
+    body.shadow_offset   = {0.0f, m.style_.shadow_blur * 0.3f};
+    body.gaussian_shadow = m.style_.gaussian_shadow;
     popup_panel(ui, list, body);
 
     m.dl_.push_clip({{list.min.x + 1.0f, list.min.y + 1.0f}, {list.max.x - 1.0f, list.max.y - 1.0f}});
@@ -366,7 +370,8 @@ void internal::popup_panel(context& ui, const rect& r, const shape_style& body)
     m.dl_.shape(r, shadow_only);
 
     const color tint = body.fill_top.scaled_alpha(1.0f + (m.style_.acrylic_alpha - 1.0f) * k);
-    m.dl_.backdrop(r, m.style_.blur_radius, tint, body.radius, m.style_.acrylic_noise, m.style_.acrylic_saturation, m.style_.acrylic_brightness);
+    m.dl_.backdrop(r, m.style_.blur_radius, tint, body.radius, m.style_.acrylic_noise, m.style_.acrylic_saturation,
+                   m.style_.acrylic_brightness, body.corner_style, m.style_.glass_refract);
 
     shape_style edge = body;
     edge.fill_top = edge.fill_bottom = clear;
@@ -470,14 +475,16 @@ bool context::begin_tooltip(f32 width)
 
     const rect panel = rect::from_size(pos, size);
     shape_style body;
-    body.radius        = radii(m_->style_.rounding * 0.65f);
-    body.fill_top      = color{m_->style_.window_bg.r, m_->style_.window_bg.g, m_->style_.window_bg.b, 255};
-    body.fill_bottom   = body.fill_top;
-    body.border        = m_->style_.border;
-    body.border_width  = m_->style_.border_width;
-    body.shadow        = m_->style_.shadow;
-    body.shadow_blur   = m_->style_.shadow_blur * 0.5f;
-    body.shadow_offset = {0.0f, 3.0f};
+    body.radius          = m_->style_.corner_radii(m_->style_.rounding * 0.65f);
+    body.corner_style    = m_->style_.corner_styles();
+    body.fill_top        = color{m_->style_.window_bg.r, m_->style_.window_bg.g, m_->style_.window_bg.b, 255};
+    body.fill_bottom     = body.fill_top;
+    body.border          = m_->style_.border;
+    body.border_width    = m_->style_.border_width;
+    body.shadow          = m_->style_.shadow;
+    body.shadow_blur     = m_->style_.shadow_blur * 0.5f;
+    body.shadow_offset   = {0.0f, 3.0f};
+    body.gaussian_shadow = m_->style_.gaussian_shadow;
     popup_panel(*this, panel, body);
     m_->dl_.push_clip({{panel.min.x + 1.0f, panel.min.y + 1.0f}, {panel.max.x - 1.0f, panel.max.y - 1.0f}});
 

@@ -14,6 +14,7 @@
 #include "strata/icons.hpp"
 #include "strata/input_record.hpp"
 #include "strata/keybinds.hpp"
+#include "strata/layout.hpp"
 #include "strata/log.hpp"
 #include "strata/log_queue.hpp"
 #include "strata/node_editor.hpp"

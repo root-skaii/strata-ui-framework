@@ -2,6 +2,7 @@
 // duplicate-id detection and the idle predicates.
 
 #include "selftest_common.hpp"
+#include "strata/backend/software.hpp"
 
 namespace {
 
@@ -373,6 +374,366 @@ void test_idle_predicates()
     CHECK(h.ui.render_data().content_hash != 0);
 }
 
+void test_corner_shapes_and_software_sdf()
+{
+    std::fprintf(stderr, "[corner shapes: chamfer / squircle / scoop / mixed / erf shadow]\n");
+    font_atlas atlas = font_atlas::build().value();
+    software_renderer sw;
+    CHECK(sw.create(atlas));
+    sw.resize(160, 160);
+
+    const auto pixel_alpha = [&](u32 x, u32 y) -> u8 {
+        return sw.pixels()[(static_cast<std::size_t>(y) * 160u + x) * 4u + 3u];
+    };
+
+    // 1. asymmetric chamfered rect: tl & br chamfered (r=24), tr & bl sharp (r=0)
+    draw_list dl;
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style st;
+    st.radius       = radii(24.0f, 0.0f, 24.0f, 0.0f);
+    st.corner_style = corners_all(corner_kind::chamfer);
+    st.fill_top     = color{255, 255, 255, 255};
+    st.fill_bottom  = st.fill_top;
+    dl.shape({{20, 20}, {140, 140}}, st);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    CHECK(pixel_alpha(22, 22) == 0);     // cut away by 45-degree tl chamfer
+    CHECK(pixel_alpha(34, 34) == 255);   // inside past the tl chamfer line (14 + 14 = 28 > 24)
+    CHECK(pixel_alpha(137, 22) == 255);  // tr is sharp (radius 0)
+    CHECK(pixel_alpha(22, 137) == 255);  // bl is sharp (radius 0)
+    CHECK(pixel_alpha(137, 137) == 0);   // cut away by 45-degree br chamfer
+
+    // 2. concave scoop: inner corner arc cuts inward into the box while straight edges stay solid
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style sc;
+    sc.radius       = radii(24.0f);
+    sc.corner_style = corners_all(corner_kind::scoop);
+    sc.fill_top     = color{255, 255, 255, 255};
+    sc.fill_bottom  = sc.fill_top;
+    dl.shape({{20, 20}, {140, 140}}, sc);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    CHECK(pixel_alpha(30, 30) == 0);    // carved out by concave notch (dist from (20,20) = 14.1 < 24)
+    CHECK(pixel_alpha(80, 22) == 255);  // mid-top straight edge intact
+    CHECK(pixel_alpha(44, 44) == 255);  // past the concave arc (dist from (20,20) = 33.9 > 24)
+
+    // 3. squircle + erf gaussian shadow + mixed per-corner kinds on one quad
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style sq;
+    sq.radius          = radii(24.0f, 0.0f, 24.0f, 24.0f);
+    sq.corner_style    = {corner_kind::squircle, corner_kind::round, corner_kind::chamfer, corner_kind::scoop};
+    sq.fill_top        = color{255, 255, 255, 255};
+    sq.fill_bottom     = sq.fill_top;
+    sq.shadow          = color{0, 0, 0, 220};
+    sq.shadow_blur     = 14.0f;
+    sq.shadow_offset   = {0.0f, 4.0f};
+    sq.gaussian_shadow = true;
+    dl.shape({{30, 30}, {130, 130}}, sq);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    CHECK(pixel_alpha(127, 32) == 255); // tr sharp
+    CHECK(pixel_alpha(80, 136) > 0);    // gaussian shadow falls softly below the box
+    CHECK(pixel_alpha(80, 136) > pixel_alpha(80, 142)); // monotonic shadow decay
+
+    // 4. theme I/O round-trip for corner_shape, corner_mask, gaussian_shadow, glass_refract
+    const style tac = themes::tactical();
+    const std::string txt = themes::to_string(tac, "tactical");
+    style parsed;
+    const themes::theme_result tr = themes::from_string(txt, parsed);
+    CHECK(tr.ok());
+    CHECK(parsed.corner_shape == corner_kind::chamfer);
+    CHECK(parsed.corner_mask == (corners::tl | corners::br | corners::bl));
+    CHECK(parsed.gaussian_shadow);
+    CHECK(!parsed.glass_refract);
+
+    const style pr = themes::prism();
+    style parsed_pr;
+    CHECK(themes::from_string(themes::to_string(pr, "prism"), parsed_pr).ok());
+    CHECK(parsed_pr.corner_shape == corner_kind::squircle);
+    CHECK(parsed_pr.glass_refract);
+    CHECK(parsed_pr.gaussian_shadow);
+}
+
+void test_oklch_apca_and_theme_gen()
+{
+    std::fprintf(stderr, "[color: OKLCH, Oklab blend, APCA contrast & theme generator]\n");
+
+    // OKLCH round-trip accuracy
+    for (const color c : {color::from_hex(0x3b82f6ff), color::from_hex(0xf59e0bff),
+                          color::from_hex(0x10b981ff), color::from_hex(0xf43f5eff), color::from_hex(0x282a36ff)}) {
+        const color back = themes::from_oklch(themes::to_oklch(c));
+        CHECK(std::abs(static_cast<int>(c.r) - static_cast<int>(back.r)) <= 2);
+        CHECK(std::abs(static_cast<int>(c.g) - static_cast<int>(back.g)) <= 2);
+        CHECK(std::abs(static_cast<int>(c.b) - static_cast<int>(back.b)) <= 2);
+    }
+
+    // Oklab interpolation keeps uniform lightness and chroma compared to sRGB lerp
+    const color c_a    = color::from_hex(0x2563ebff);
+    const color c_b    = color::from_hex(0xec4899ff);
+    const color mid_ok = themes::lerp_oklab(c_a, c_b, 0.5f);
+    const f32   avg_l  = 0.5f * (themes::to_oklch(c_a).l + themes::to_oklch(c_b).l);
+    CHECK(near_eq(themes::to_oklch(mid_ok).l, avg_l, 0.03f));
+    CHECK(themes::to_oklch(mid_ok).c > 0.14f);
+
+    // APCA polarity & bounds
+    const f32 dark_on_light = themes::apca_contrast(color{0, 0, 0, 255}, color{255, 255, 255, 255});
+    const f32 light_on_dark = themes::apca_contrast(color{255, 255, 255, 255}, color{0, 0, 0, 255});
+    CHECK(dark_on_light > 100.0f);
+    CHECK(light_on_dark < -100.0f);
+    CHECK(near_eq(themes::apca_contrast(color{120, 120, 120, 255}, color{120, 120, 120, 255}), 0.0f, 0.01f));
+
+    // ensure_apca_contrast lifts illegible text to target Lc
+    const color fixed_dark = themes::ensure_apca_contrast(color{45, 50, 60, 255}, color{20, 22, 28, 255}, 65.0f);
+    CHECK(std::abs(themes::apca_contrast(fixed_dark, color{20, 22, 28, 255})) >= 64.0f);
+    const color fixed_light = themes::ensure_apca_contrast(color{210, 210, 215, 255}, color{248, 249, 252, 255}, 65.0f);
+    CHECK(std::abs(themes::apca_contrast(fixed_light, color{248, 249, 252, 255})) >= 64.0f);
+
+    // algorithmic theme generator passes WCAG and APCA checks across the hue wheel
+    for (const bool dark : {true, false}) {
+        for (const f32 hue : {0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f}) {
+            const style gen = themes::generate({.dark = dark, .accent_hue = hue, .corner_shape = corner_kind::chamfer});
+            CHECK(gen.corner_shape == corner_kind::chamfer);
+            CHECK(themes::check_contrast(gen).empty());
+            CHECK(std::abs(themes::apca_contrast(gen.text, color{gen.window_bg.r, gen.window_bg.g, gen.window_bg.b, 255})) >= 80.0f);
+        }
+    }
+
+    // new built-in themes registered and contrast-clean
+    style s;
+    CHECK(themes::by_name("tactical", s) && s.corner_shape == corner_kind::chamfer);
+    CHECK(themes::check_contrast(s).empty());
+    CHECK(themes::by_name("prism", s) && s.corner_shape == corner_kind::squircle && s.glass_refract);
+    CHECK(themes::check_contrast(s).empty());
+}
+
+void test_spring_animation()
+{
+    std::fprintf(stderr, "[animation: analytical spring solver]\n");
+    harness h;
+    f32 target = 0.0f;
+    f32 val_bouncy = 0.0f;
+    f32 val_crit   = 0.0f;
+    const auto step = [&] {
+        if (auto w = h.ui.window("sp", {0, 0}, {240, 120}, plain_window)) {
+            val_bouncy = h.ui.animate_spring("b", target, context::spring_params::bouncy());
+            val_crit   = h.ui.animate_spring("c", target, {400.0f, 40.0f}); // zeta = 1.0
+        }
+    };
+
+    // starts at initial target with no motion
+    h.frames(step, 2);
+    CHECK(near_eq(val_bouncy, 0.0f, 0.001f));
+    CHECK(near_eq(val_crit, 0.0f, 0.001f));
+
+    // step to 1.0: bouncy overshoots (> 1.05), critically damped stays <= 1.001, both converge and idle
+    target = 1.0f;
+    f32 peak_bouncy = 0.0f;
+    f32 peak_crit   = 0.0f;
+    for (int i = 0; i < 120; ++i) {
+        h.frames(step, 1);
+        peak_bouncy = std::max(peak_bouncy, val_bouncy);
+        peak_crit   = std::max(peak_crit, val_crit);
+    }
+    CHECK(peak_bouncy > 1.05f);
+    CHECK(peak_crit <= 1.002f);
+    CHECK(near_eq(val_bouncy, 1.0f, 0.002f));
+    CHECK(near_eq(val_crit, 1.0f, 0.002f));
+    h.frames(step, 4);
+    CHECK(h.ui.can_idle());
+
+    // reduce_motion snaps immediately in one frame
+    h.ui.theme().reduce_motion = true;
+    target = 0.0f;
+    h.frames(step, 1);
+    CHECK(near_eq(val_bouncy, 0.0f, 0.0001f));
+    CHECK(near_eq(val_crit, 0.0f, 0.0001f));
+}
+
+void test_borders_inset_flip_and_semantics()
+{
+    std::fprintf(stderr, "[surfaces: selective borders, dashes, inset shadow, FLIP & semantic tree]\n");
+    font_atlas atlas = font_atlas::build().value();
+    software_renderer sw;
+    CHECK(sw.create(atlas));
+    sw.resize(160, 160);
+
+    const auto px_at = [&](u32 x, u32 y) -> color {
+        const std::size_t o = (static_cast<std::size_t>(y) * 160u + x) * 4u;
+        const auto p = sw.pixels();
+        return {p[o], p[o + 1], p[o + 2], p[o + 3]};
+    };
+
+    // 1. selective left border only: left edge is red, right/top edges stay blue fill
+    draw_list dl;
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style lb;
+    lb.fill_top     = color{20, 40, 200, 255};
+    lb.fill_bottom  = lb.fill_top;
+    lb.border       = color{240, 20, 20, 255};
+    lb.border_width = 6.0f;
+    lb.border_edges = border_sides::left;
+    dl.shape({{20, 20}, {140, 140}}, lb);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    CHECK(px_at(22, 80).r > 200);  // left border active
+    CHECK(px_at(137, 80).b > 160); // right border absent -> fill shows
+    CHECK(px_at(80, 22).b > 160);  // top border absent -> fill shows
+
+    // 2. dashed border alternates painted dashes and transparent gaps along the top edge
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style db;
+    db.border       = color{255, 255, 255, 255};
+    db.border_width = 4.0f;
+    db.border_dash  = 16.0f;
+    dl.shape({{20, 20}, {140, 140}}, db);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    int solid_px = 0, gap_px = 0;
+    for (u32 x = 28; x < 132; ++x) {
+        const u8 a = px_at(x, 22).a;
+        if (a > 200) { ++solid_px; }
+        else if (a < 20) { ++gap_px; }
+    }
+    CHECK(solid_px > 20 && gap_px > 20);
+
+    // 3. inset inner glow illuminates pixels inside the border without bleeding outside the box
+    dl.begin({160, 160}, atlas, 1.0f);
+    shape_style ig;
+    ig.fill_top        = color{0, 0, 0, 255};
+    ig.fill_bottom     = ig.fill_top;
+    ig.shadow          = color{0, 255, 120, 220};
+    ig.shadow_blur     = 16.0f;
+    ig.gaussian_shadow = true;
+    ig.inset_shadow    = true;
+    dl.shape({{20, 20}, {140, 140}}, ig);
+    sw.clear(color{0, 0, 0, 0});
+    sw.render(dl.data());
+
+    CHECK(px_at(16, 80).a == 0);   // zero bleed outside the box
+    CHECK(px_at(23, 80).g > 80);   // bright green glow inside near the edge
+    CHECK(px_at(23, 80).g > px_at(80, 80).g); // glow fades toward center
+
+    // 4. scoped corner override + FLIP rect spring transition
+    harness h;
+    rect dst{{10, 10}, {90, 40}};
+    rect cur{};
+    const auto flip_fn = [&] {
+        if (auto w = h.ui.window("flip", {0, 0}, {320, 200}, plain_window)) {
+            const corner_kind before = h.ui.theme().corner_shape;
+            {
+                auto sc = h.ui.with_corners(corner_kind::chamfer, corners::tl | corners::br, 12.0f);
+                CHECK(h.ui.theme().corner_shape == corner_kind::chamfer);
+                CHECK(h.ui.theme().corner_mask == (corners::tl | corners::br));
+                CHECK(near_eq(h.ui.theme().rounding, 12.0f, 0.01f));
+            }
+            CHECK(h.ui.theme().corner_shape == before);
+            cur = h.ui.animate_rect("box", dst, context::spring_params::snappy());
+        }
+    };
+    h.frames(flip_fn, 2);
+    CHECK(near_eq(cur.min.x, 10.0f, 0.1f));
+    dst = {{150, 80}, {260, 120}};
+    h.frames(flip_fn, 10);
+    CHECK(cur.min.x > 30.0f && cur.min.x < 150.0f); // mid-flight
+    h.frames(flip_fn, 100);
+    CHECK(near_eq(cur.min.x, 150.0f, 0.2f));
+    CHECK(near_eq(cur.max.x, 260.0f, 0.2f));
+    h.frames(flip_fn, 4);
+    CHECK(h.ui.can_idle());
+
+    // 5. semantic UI tree: capture, role lookup, deterministic action execution, JSON export & UX audit
+    h.ui.set_semantics_enabled(true);
+    CHECK(h.ui.semantics_enabled());
+    bool clicked = false;
+    bool checked = false;
+    f32  gain    = 0.5f;
+    const auto sem_fn = [&] {
+        if (auto w = h.ui.window("AgentPanel", {10, 10}, {300, 220}, plain_window)) {
+            if (h.ui.button("Deploy")) { clicked = true; }
+            h.ui.checkbox("Enable Flag", checked);
+            h.ui.slider("Gain", gain, 0.0f, 1.0f);
+        }
+    };
+    h.frames(sem_fn, 2);
+
+    const semantic_node* btn = h.ui.find_semantic("Deploy", semantic_role::button);
+    const semantic_node* chk = h.ui.find_semantic("Enable Flag", semantic_role::checkbox);
+    const semantic_node* sld = h.ui.find_semantic("Gain", semantic_role::slider);
+    CHECK(btn != nullptr && btn->bounds.width() > 20.0f);
+    CHECK(chk != nullptr && chk->value_text() == "false");
+    CHECK(sld != nullptr && sld->has_range && near_eq(sld->num_value, 0.5f, 0.01f));
+
+    // drive both the button and checkbox deterministically via semantic IDs (no mouse coords!)
+    h.ui.queue_semantic_action(btn->key, semantic_action_kind::click);
+    h.ui.queue_semantic_action(chk->key, semantic_action_kind::click);
+    h.frames(sem_fn, 1);
+    CHECK(clicked);
+    CHECK(checked);
+    const semantic_node* chk2 = h.ui.find_semantic("Enable Flag", semantic_role::checkbox);
+    CHECK(chk2 != nullptr && has_semantic_flag(chk2->flags, semantic_flags::checked));
+
+    // UX audit passes on clean theme & non-overlapping controls; JSON contains expected fields
+    CHECK(h.ui.audit_ui().empty());
+    const std::string json = h.ui.semantic_json();
+    CHECK(json.find("\"Deploy\"") != std::string::npos);
+    CHECK(json.find("\"theme_apca\"") != std::string::npos);
+
+    // deliberate bad contrast is caught by audit_ui()
+    h.ui.theme().text = h.ui.theme().window_bg;
+    const auto issues = h.ui.audit_ui();
+    CHECK(!issues.empty() && issues[0].kind == "contrast");
+
+    h.ui.set_semantics_enabled(false);
+    CHECK(h.ui.semantic_tree().empty());
+}
+
+void test_layout_solver()
+{
+    std::fprintf(stderr, "[layout: two-pass Flexbox / Grid / container-adaptive solver]\n");
+    layout_solver ls;
+
+    // 1. Flexbox row with fixed + grow(1) + grow(2) + min/max clamp + padding + gap
+    ls.begin({{0, 0}, {1000, 500}}, {.axis = layout_axis::row, .pad = 20.0f, .gap = 10.0f});
+    const auto a = ls.add(0, {.width = track::fixed(200.0f)});
+    const auto b = ls.add(0, {.width = track::grow(1.0f, 100.0f, 220.0f)}); // clamped to 220
+    const auto c = ls.add(0, {.width = track::grow(2.0f)});                 // takes remaining 520
+    ls.solve();
+
+    // inner width = 960, gaps = 20 -> 940; a=200 -> 740 left; b share = 246.6 -> clamped 220 -> c = 520
+    CHECK(near_eq(ls.width(a), 200.0f, 1.0f));
+    CHECK(near_eq(ls.width(b), 220.0f, 1.0f));
+    CHECK(near_eq(ls.width(c), 520.0f, 1.0f));
+    CHECK(near_eq(ls.height(a), 460.0f, 1.0f));
+    CHECK(near_eq(ls.bounds(b).min.x, 230.0f, 1.0f));
+
+    // 2. Responsive @container auto-fit grid adapts column count purely from container width
+    ls.begin({{0, 0}, {900, 400}}, {.axis = layout_axis::grid, .gap = 10.0f, .grid_min_col = 280.0f});
+    for (int i = 0; i < 6; ++i) { (void)ls.add(0); }
+    ls.solve();
+    CHECK(ls.resolved_cols(0) == 3u);
+    CHECK(!ls.is_compact(0, 600.0f));
+
+    ls.begin({{0, 0}, {500, 400}}, {.axis = layout_axis::grid, .gap = 10.0f, .grid_min_col = 280.0f});
+    for (int i = 0; i < 6; ++i) { (void)ls.add(0); }
+    ls.solve();
+    CHECK(ls.resolved_cols(0) == 1u);
+    CHECK(ls.is_compact(0, 600.0f));
+
+    // 3. Center alignment + justification places a fixed sheet cleanly at exact center
+    ls.begin({{0, 0}, {800, 600}}, {.axis = layout_axis::column, .align = layout_align::center, .justify = layout_justify::center});
+    const auto sheet = ls.add(0, {.width = track::fixed(400.0f), .height = track::fixed(200.0f)});
+    ls.solve();
+    CHECK(near_eq(ls.bounds(sheet).min.x, 200.0f, 1.0f));
+    CHECK(near_eq(ls.bounds(sheet).min.y, 200.0f, 1.0f));
+    CHECK(near_eq(ls.width(sheet), 400.0f, 1.0f));
+    CHECK(near_eq(ls.height(sheet), 200.0f, 1.0f));
+}
+
 } // namespace
 
 void run_new_tests()
@@ -384,4 +745,9 @@ void run_new_tests()
     test_rich_links();
     test_id_collisions();
     test_idle_predicates();
+    test_corner_shapes_and_software_sdf();
+    test_oklch_apca_and_theme_gen();
+    test_spring_animation();
+    test_borders_inset_flip_and_semantics();
+    test_layout_solver();
 }

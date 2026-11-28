@@ -37,46 +37,139 @@ struct vec4 {
     return t * t * (3.0f - 2.0f * t);
 }
 
-// signed distance (pixels) to a box with per-corner radii; y down
-[[nodiscard]] f32 sd_round_box(vec2 p, vec2 half_size, const std::array<f32, 4>& r) noexcept
+[[nodiscard]] f32 fast_erf(f32 x) noexcept
 {
-    const f32 rr = p.x > 0.0f ? (p.y > 0.0f ? r[2] : r[1]) : (p.y > 0.0f ? r[3] : r[0]);
+    const f32 s  = x < 0.0f ? -1.0f : (x > 0.0f ? 1.0f : 0.0f);
+    const f32 a  = std::abs(x);
+    const f32 t  = 1.0f + (0.278393f + (0.230389f + 0.078108f * a * a) * a) * a;
+    const f32 t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+// signed distance (pixels) to a box with per-corner radii and per-corner style; y down
+[[nodiscard]] f32 sd_shape_box(vec2 p, vec2 half_size, const std::array<f32, 4>& r, u32 flags) noexcept
+{
+    f32 rr{};
+    u32 ck{};
+    if (p.x > 0.0f) {
+        if (p.y > 0.0f) { rr = r[2]; ck = (flags >> 5u) & 3u; }
+        else            { rr = r[1]; ck = (flags >> 3u) & 3u; }
+    } else {
+        if (p.y > 0.0f) { rr = r[3]; ck = (flags >> 7u) & 3u; }
+        else            { rr = r[0]; ck = (flags >> 1u) & 3u; }
+    }
     const f32 qx = std::abs(p.x) - half_size.x + rr;
     const f32 qy = std::abs(p.y) - half_size.y + rr;
-    return std::min(std::max(qx, qy), 0.0f) + std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) - rr;
+    if (rr <= 0.0f || ck == 0u) {
+        return std::min(std::max(qx, qy), 0.0f) + std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) - rr;
+    }
+    if (ck == 1u) {
+        const f32 a      = std::max(qx, qy);
+        const f32 b      = std::min(qx, qy);
+        const f32 d_diag = (a + b - rr) * 0.70710678f;
+        if (a <= rr && a + b <= rr) { return std::max(a - rr, d_diag); }
+        if (a - b <= rr)            { return d_diag; }
+        return std::hypot(a - rr, std::max(b, 0.0f));
+    }
+    if (ck == 2u) {
+        if (qx > 0.0f && qy > 0.0f) {
+            const f32 u2 = qx * qx, v2 = qy * qy;
+            const f32 u4 = u2 * u2, v4 = v2 * v2;
+            const f32 g  = std::sqrt(std::sqrt(u4 + v4));
+            const f32 gl = std::sqrt(u4 * u2 + v4 * v2) / std::max(g * g * g, 1.0e-6f);
+            return (g - rr) / std::max(gl, 0.84f);
+        }
+        return std::max(qx, qy) - rr;
+    }
+    if (qx <= rr && qy <= rr) {
+        return std::max(std::max(qx - rr, qy - rr), rr - std::hypot(rr - qx, rr - qy));
+    }
+    if (qx <= 0.0f) { return qy - rr; }
+    if (qy <= 0.0f) { return qx - rr; }
+    return qx > qy ? std::hypot(qx - rr, qy) : std::hypot(qx, qy - rr);
+}
+
+[[nodiscard]] f32 border_dash_mask(vec2 p, vec2 half_size, f32 period) noexcept
+{
+    const f32 npx = std::abs(p.x) / std::max(half_size.x, 1.0e-3f);
+    const f32 npy = std::abs(p.y) / std::max(half_size.y, 1.0e-3f);
+    f32       perim{};
+    if (npy >= npx) {
+        perim = p.y < 0.0f ? (p.x + half_size.x) : (2.0f * half_size.x + 2.0f * half_size.y + (half_size.x - p.x));
+    } else {
+        perim = p.x >= 0.0f ? (2.0f * half_size.x + (p.y + half_size.y))
+                            : (4.0f * half_size.x + 2.0f * half_size.y + (half_size.y - p.y));
+    }
+    const f32 q = perim / period + 0.25f;
+    const f32 u = (q - std::floor(q)) - 0.5f;
+    return saturate(0.5f - (std::abs(u) - 0.25f) * period);
 }
 
 [[nodiscard]] vec4 shade_shape(const shape_record& s, vec2 pixel) noexcept
 {
-    const vec2 p     = pixel - s.center;
-    const f32  d     = sd_round_box(p, s.half_size, s.radius);
-    const f32  outer = saturate(0.5f - d);
-    const f32  inner = s.border_width > 0.0f ? saturate(0.5f - (d + s.border_width)) : outer;
+    const u32  flags    = static_cast<u32>(s.gradient_kind + 0.5f);
+    const vec2 p        = pixel - s.center;
+    const f32  d        = sd_shape_box(p, s.half_size, s.radius, flags);
+    const f32  outer    = saturate(0.5f - d);
+    f32        ring_cov = 0.0f;
+    if (s.border_width > 0.0f) {
+        if ((flags & 2048u) != 0u) {
+            const f32 bw   = s.border_width;
+            f32       side = 0.0f;
+            if ((flags & 4096u)  != 0u) { side = std::max(side, saturate(0.5f - (p.y + s.half_size.y - bw))); }
+            if ((flags & 8192u)  != 0u) { side = std::max(side, saturate(0.5f - (s.half_size.x - bw - p.x))); }
+            if ((flags & 16384u) != 0u) { side = std::max(side, saturate(0.5f - (s.half_size.y - bw - p.y))); }
+            if ((flags & 32768u) != 0u) { side = std::max(side, saturate(0.5f - (p.x + s.half_size.x - bw))); }
+            ring_cov = side * outer;
+        } else {
+            const f32 inner = saturate(0.5f - (d + s.border_width));
+            ring_cov        = std::max(outer - inner, 0.0f);
+        }
+        if (s.extra > 0.0f && ring_cov > 0.0f) {
+            ring_cov *= border_dash_mask(p, s.half_size, s.extra);
+        }
+    }
+    const f32 fill_cov = std::max(outer - ring_cov, 0.0f);
 
     vec4 fill = unpack(s.fill_top);
     if (s.fill_top != s.fill_bottom) {
         const f32 extent = std::max(std::abs(s.gradient_dir.x) * 2.0f * s.half_size.x +
                                         std::abs(s.gradient_dir.y) * 2.0f * s.half_size.y, 1.0e-3f);
-        const f32 t = s.gradient_kind > 0.5f
+        const f32 t = (flags & 1u) != 0u
                           ? saturate(std::hypot(p.x / std::max(s.half_size.x, 1.0e-3f), p.y / std::max(s.half_size.y, 1.0e-3f)))
                           : saturate(dot(p, s.gradient_dir) / extent + 0.5f);
         fill = mix(fill, unpack(s.fill_bottom), t);
     }
 
-    vec4 out{fill.r * fill.a * inner, fill.g * fill.a * inner, fill.b * fill.a * inner, fill.a * inner};
-    if (s.border_width > 0.0f) {
-        const vec4 edge = unpack(s.border);
-        const f32  ring = std::max(outer - inner, 0.0f);
-        out.r += edge.r * edge.a * ring;
-        out.g += edge.g * edge.a * ring;
-        out.b += edge.b * edge.a * ring;
-        out.a += edge.a * ring;
+    vec4       out{fill.r * fill.a * fill_cov, fill.g * fill.a * fill_cov, fill.b * fill.a * fill_cov, fill.a * fill_cov};
+    const vec4 sh    = unpack(s.shadow);
+    const bool inset = (flags & 65536u) != 0u;
+    if (inset && sh.a > 0.0f && s.shadow_blur > 0.0f && fill_cov > 0.0f) {
+        const f32 ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        const f32 k  = (flags & 512u) != 0u
+                           ? 0.5f * (1.0f + fast_erf((ds + s.shadow_blur * 0.25f) / std::max(s.shadow_blur * 0.45f, 0.5f)))
+                           : smoothstep(-s.shadow_blur, 0.0f, ds);
+        const f32 sa   = sh.a * k * fill_cov;
+        const f32 inv  = 1.0f - sa;
+        out.r = sh.r * sa + out.r * inv;
+        out.g = sh.g * sa + out.g * inv;
+        out.b = sh.b * sa + out.b * inv;
+        out.a = sa + out.a * inv;
     }
 
-    const vec4 sh = unpack(s.shadow);
-    if (sh.a > 0.0f && s.shadow_blur > 0.0f) {
-        const f32 ds = sd_round_box(p - s.shadow_offset, s.half_size, s.radius);
-        const f32 k  = 1.0f - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
+    if (ring_cov > 0.0f) {
+        const vec4 edge = unpack(s.border);
+        out.r += edge.r * edge.a * ring_cov;
+        out.g += edge.g * edge.a * ring_cov;
+        out.b += edge.b * edge.a * ring_cov;
+        out.a += edge.a * ring_cov;
+    }
+
+    if (!inset && sh.a > 0.0f && s.shadow_blur > 0.0f) {
+        const f32 ds = sd_shape_box(p - s.shadow_offset, s.half_size, s.radius, flags);
+        const f32 k  = (flags & 512u) != 0u
+                           ? 0.5f * (1.0f - fast_erf(ds / std::max(s.shadow_blur * 0.45f, 0.5f)))
+                           : 1.0f - smoothstep(-s.shadow_blur, s.shadow_blur, ds);
         const f32 sa = sh.a * k * (1.0f - outer); // never under the shape itself
         const f32 rest = 1.0f - out.a;
         out.r += sh.r * sa * rest;
@@ -390,9 +483,33 @@ void software_renderer::impl::draw(const draw_data& d, const draw_cmd& cmd, cons
                 const vec2 ui_p = p + origin;
                 vec4 out;
                 if (rec != nullptr && backdrop) {
-                    const vec2 q   = ui_p - rec->center;
-                    const f32  cov = saturate(0.5f - sd_round_box(q, rec->half_size, rec->radius));
-                    const f32* bg  = blurred->at(x, y);
+                    const u32  flags = static_cast<u32>(rec->gradient_kind + 0.5f);
+                    const vec2 q     = ui_p - rec->center;
+                    const f32  sd    = sd_shape_box(q, rec->half_size, rec->radius, flags);
+                    const f32  cov   = saturate(0.5f - sd);
+                    i32        sx    = x;
+                    i32        sy    = y;
+                    f32        rim   = 0.0f;
+                    if ((flags & 1024u) != 0u) {
+                        const f32 bevel = std::clamp(std::min(rec->half_size.x, rec->half_size.y) * 0.28f, 6.0f, 22.0f);
+                        if (sd > -bevel && sd < 1.0f) {
+                            const f32 nx = sd_shape_box({q.x + 1.0f, q.y}, rec->half_size, rec->radius, flags) -
+                                           sd_shape_box({q.x - 1.0f, q.y}, rec->half_size, rec->radius, flags);
+                            const f32 ny = sd_shape_box({q.x, q.y + 1.0f}, rec->half_size, rec->radius, flags) -
+                                           sd_shape_box({q.x, q.y - 1.0f}, rec->half_size, rec->radius, flags);
+                            const f32 nl = std::hypot(nx, ny);
+                            if (nl > 1.0e-4f) {
+                                const f32 ux = nx / nl;
+                                const f32 uy = ny / nl;
+                                const f32 et = smoothstep(-bevel, 0.0f, sd);
+                                sx = static_cast<i32>(std::lround(static_cast<f32>(x) - ux * et * et * 10.0f));
+                                sy = static_cast<i32>(std::lround(static_cast<f32>(y) - uy * et * et * 10.0f));
+                                const f32 light = std::max(ux * -0.55f + uy * -0.835f, 0.0f);
+                                rim = et * et * et * (0.16f + 0.42f * light);
+                            }
+                        }
+                    }
+                    const f32* bg  = blurred->at(sx, sy);
                     f32 r = bg[0], g = bg[1], b2 = bg[2];
                     const f32 lum = luma(r, g, b2);
                     r  = mix(lum, r, rec->shadow_offset.x) * rec->shadow_offset.y;
@@ -400,16 +517,17 @@ void software_renderer::impl::draw(const draw_data& d, const draw_cmd& cmd, cons
                     b2 = mix(lum, b2, rec->shadow_offset.x) * rec->shadow_offset.y;
                     r = saturate(r); g = saturate(g); b2 = saturate(b2);
                     const vec4 tint = unpack(rec->fill_top);
-                    r  = mix(r, tint.r, tint.a);
-                    g  = mix(g, tint.g, tint.a);
-                    b2 = mix(b2, tint.b, tint.a);
+                    r  = saturate(mix(r, tint.r, tint.a) + rim);
+                    g  = saturate(mix(g, tint.g, tint.a) + rim);
+                    b2 = saturate(mix(b2, tint.b, tint.a) + rim);
                     f32 grain = std::sin(p.x * 12.9898f + p.y * 78.233f) * 43758.5453f;
                     grain = grain - std::floor(grain) - 0.5f;
                     const f32 n = grain * rec->extra * 0.5f;
                     out = {std::max(r + n, 0.0f) * cov, std::max(g + n, 0.0f) * cov, std::max(b2 + n, 0.0f) * cov, cov};
                 } else if (rec != nullptr && user_tex != nullptr) {
-                    const vec2 q   = ui_p - rec->center;
-                    const f32  cov = saturate(0.5f - sd_round_box(q, rec->half_size, rec->radius));
+                    const u32  flags = static_cast<u32>(rec->gradient_kind + 0.5f);
+                    const vec2 q     = ui_p - rec->center;
+                    const f32  cov   = saturate(0.5f - sd_shape_box(q, rec->half_size, rec->radius, flags));
                     const vec2 st  = {saturate(q.x / (2.0f * rec->half_size.x) + 0.5f),
                                       saturate(q.y / (2.0f * rec->half_size.y) + 0.5f)};
                     const vec2 uv0 = rec->shadow_offset;

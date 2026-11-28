@@ -142,6 +142,24 @@ void context::same_line_right(f32 width) noexcept
 void context::set_next_item_width(f32 w) noexcept
 { m_->layout_.next_width = w; }
 
+void context::set_next_item_align(halign align) noexcept
+{
+    m_->layout_.next_halign = static_cast<u8>(align);
+    if (align == halign::stretch && m_->layout_.next_width <= 0.0f) {
+        m_->layout_.next_width = m_->layout_.width;
+    }
+}
+
+u32 context::last_row_column_count() const noexcept
+{ return m_->last_row_.col_count; }
+
+rect context::last_row_column_rect(u32 col) const noexcept
+{
+    if (col >= m_->last_row_.col_count) { return {}; }
+    const f32 x0 = m_->last_row_.col_x[col];
+    return {{x0, m_->last_row_.top}, {x0 + m_->last_row_.col_w[col], m_->last_row_.bottom}};
+}
+
 bool context::ime_wanted() const noexcept
 { return m_->edit_.ime_want_; }
 

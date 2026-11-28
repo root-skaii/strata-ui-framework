@@ -65,11 +65,13 @@ bool context::begin_child(std::string_view id_label, vec2 size, child_flags flag
 
     if (has_flag(flags, child_flags::acrylic)) {
         m_->dl_.backdrop(r, m_->style_.blur_radius, darken(m_->style_.window_bg, 0.25f).scaled_alpha(m_->style_.acrylic_alpha * 0.8f),
-                     radii(m_->style_.rounding * 0.8f), m_->style_.acrylic_noise, m_->style_.acrylic_saturation, m_->style_.acrylic_brightness);
+                     m_->style_.corner_radii(m_->style_.rounding * 0.8f), m_->style_.acrylic_noise, m_->style_.acrylic_saturation,
+                     m_->style_.acrylic_brightness, m_->style_.corner_styles(), m_->style_.glass_refract);
     }
     if (has_flag(flags, child_flags::frame)) {
         shape_style bg;
-        bg.radius       = radii(m_->style_.rounding * 0.8f);
+        bg.radius       = m_->style_.corner_radii(m_->style_.rounding * 0.8f);
+        bg.corner_style = m_->style_.corner_styles();
         bg.fill_top     = darken(m_->style_.widget_bg, 0.30f).scaled_alpha(0.55f);
         bg.fill_bottom  = bg.fill_top;
         bg.border       = m_->style_.border;
@@ -205,7 +207,8 @@ bool context::begin_card(std::string_view title, std::string_view icon, font_id 
     const rect r = layout_place(*this, {w, head_h + pad + st->content_h + pad});
 
     shape_style bg;
-    bg.radius       = radii(m_->style_.rounding);
+    bg.radius       = m_->style_.corner_radii(m_->style_.rounding);
+    bg.corner_style = m_->style_.corner_styles();
     bg.fill_top     = lighten(m_->style_.widget_bg, m_->style_.gradient * 0.4f).scaled_alpha(0.42f);
     bg.fill_bottom  = darken(m_->style_.widget_bg, 0.15f).scaled_alpha(0.42f);
     bg.border       = m_->style_.border;
@@ -230,7 +233,7 @@ bool context::begin_card(std::string_view title, std::string_view icon, font_id 
         label_draw(*this, {x, r.min.y + (head_h - title_h) * 0.5f}, m_->style_.text, shown, f);
     }
 
-    m_->children_cards_.card_stack_[m_->children_cards_.card_depth_++] = {st, m_->layout_};
+    m_->children_cards_.card_stack_[m_->children_cards_.card_depth_++] = {st, r, m_->layout_};
     push_id(title);
     m_->layout_              = {};
     m_->layout_.origin       = {r.min.x + pad, r.min.y + head_h + pad};
@@ -247,6 +250,8 @@ void context::end_card()
     f.state->content_h = m_->layout_.first ? 0.0f : m_->layout_.bottom - m_->layout_.origin.y;
     m_->layout_ = f.outer;
     pop_id();
+    m_->last_item_key_  = f.state->key;
+    m_->last_item_rect_ = f.bounds;
 }
 
 } // namespace strata

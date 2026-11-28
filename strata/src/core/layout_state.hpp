@@ -29,6 +29,12 @@ struct layout_state {
     f32  flex_gap_x{};
     f32  flex_gap_y{};
     f32  flex_right{};
+    f32  flex_top{};
+    f32  flex_avail_w{};
+    u32  box_seq{};
+    u8   line_valign{1}; // 0 = top, 1 = center, 2 = bottom
+    u8   next_halign{0}; // 0 = left, 1 = center, 2 = right, 3 = stretch
+    bool in_hstack{};
 };
 
 } // namespace strata::internal

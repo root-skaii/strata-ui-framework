@@ -122,6 +122,11 @@ row_scope::~row_scope()
     if (open_) { ctx_->end_row(); }
 }
 
+hstack_scope::~hstack_scope()
+{
+    if (open_) { ctx_->end_hstack(); }
+}
+
 indent_scope::~indent_scope()
 {
     ctx_->pop_indent();
@@ -258,6 +263,7 @@ void context::begin_frame(const input_state& in)
     m_->frame_clock_ = now_ms();
     ++m_->frame_;
     m_->inspect_.begin_frame();
+    if (m_->sem_.enabled) { m_->sem_.begin_frame(); }
 
     // undo overrides the previous frame forgot to pop
     pop_color(m_->style_stack_.color_depth());
@@ -399,6 +405,8 @@ void context::begin_frame(const input_state& in)
     m_->child_base_     = 0;
     m_->row_depth_      = 0;
     m_->row_base_       = 0;
+    m_->hstack_depth_   = 0;
+    m_->last_row_       = {};
     m_->nest_depth_     = 0;
     m_->nest_overflow_  = 0;
     m_->children_cards_.card_depth_    = 0;
@@ -573,6 +581,7 @@ void context::end_frame()
     unbalanced(m_->gutter_depth_, STRATA_DIAG("pop_right_gutter()"));
     unbalanced(m_->indent_depth_, STRATA_DIAG("pop_indent()"));
     unbalanced(m_->row_depth_, STRATA_DIAG("end_row()"));
+    unbalanced(m_->hstack_depth_, STRATA_DIAG("end_hstack()"));
     if (m_->cur_ != nullptr) {
         unbalanced(1, STRATA_DIAG("end_window()"));
         while (m_->cur_ != nullptr) { end_window(); } // (a nested window resumes its parent)
@@ -795,11 +804,98 @@ f32 context::animate(std::string_view key, f32 target, f32 speed)
     anim_slot& a = anim_for(*this, widget_id(*this, key));
     if (!a.custom_init) {
         a.custom      = target;
+        a.custom_vel  = 0.0f;
         a.custom_init = true;
     } else {
         a.custom = approach(*this, a.custom, target, speed);
     }
     return a.custom;
+}
+
+static bool step_spring_scalar(f32& pos, f32& vel, f32 target, context::spring_params params, f32 dt) noexcept
+{
+    const f32 x0 = pos - target;
+    const f32 v0 = vel;
+    if (std::abs(x0) < 0.001f && std::abs(v0) < 0.01f) {
+        pos = target;
+        vel = 0.0f;
+        return false;
+    }
+
+    const f32 k     = std::max(params.stiffness, 1.0e-2f);
+    const f32 c     = std::max(params.damping, 0.0f);
+    const f32 omega = std::sqrt(k);
+    const f32 zeta  = c / (2.0f * omega);
+
+    f32 x = 0.0f;
+    f32 v = 0.0f;
+    if (zeta < 1.0f - 1.0e-4f) {
+        const f32 wd = omega * std::sqrt(1.0f - zeta * zeta);
+        const f32 e  = std::exp(-zeta * omega * dt);
+        const f32 A  = x0;
+        const f32 B  = (v0 + zeta * omega * x0) / wd;
+        const f32 cs = std::cos(wd * dt);
+        const f32 sn = std::sin(wd * dt);
+        x = e * (A * cs + B * sn);
+        v = e * ((B * wd - A * zeta * omega) * cs - (A * wd + B * zeta * omega) * sn);
+    } else if (zeta > 1.0f + 1.0e-4f) {
+        const f32 g  = omega * std::sqrt(zeta * zeta - 1.0f);
+        const f32 r1 = -omega * zeta + g;
+        const f32 r2 = -omega * zeta - g;
+        const f32 c1 = (v0 - r2 * x0) / (2.0f * g);
+        const f32 c2 = x0 - c1;
+        const f32 e1 = std::exp(r1 * dt);
+        const f32 e2 = std::exp(r2 * dt);
+        x = c1 * e1 + c2 * e2;
+        v = c1 * r1 * e1 + c2 * r2 * e2;
+    } else {
+        const f32 e = std::exp(-omega * dt);
+        const f32 A = x0;
+        const f32 B = v0 + omega * x0;
+        x = e * (A + B * dt);
+        v = e * (B - omega * (A + B * dt));
+    }
+
+    if (std::abs(x) < 0.001f && std::abs(v) < 0.01f) {
+        pos = target;
+        vel = 0.0f;
+        return false;
+    }
+    pos = target + x;
+    vel = v;
+    return true;
+}
+
+f32 context::animate_spring(std::string_view key, f32 target, spring_params params)
+{
+    anim_slot& a = anim_for(*this, widget_id(*this, key));
+    if (!a.custom_init || m_->style_.reduce_motion) {
+        a.custom      = target;
+        a.custom_vel  = 0.0f;
+        a.custom_init = true;
+        return a.custom;
+    }
+    if (step_spring_scalar(a.custom, a.custom_vel, target, params, m_->dt_)) {
+        m_->anim_moved_ = true;
+    }
+    return a.custom;
+}
+
+rect context::animate_rect(std::string_view key, const rect& target, spring_params params)
+{
+    rect_anim_slot& s = m_->anim_.rect_for_key(widget_id(*this, key), m_->frame_);
+    const f32 dst[4]  = {target.min.x, target.min.y, target.max.x, target.max.y};
+    if (!s.init || m_->style_.reduce_motion) {
+        for (int i = 0; i < 4; ++i) { s.val[i] = dst[i]; s.vel[i] = 0.0f; }
+        s.init = true;
+        return target;
+    }
+    bool moved = false;
+    for (int i = 0; i < 4; ++i) {
+        if (step_spring_scalar(s.val[i], s.vel[i], dst[i], params, m_->dt_)) { moved = true; }
+    }
+    if (moved) { m_->anim_moved_ = true; }
+    return {{s.val[0], s.val[1]}, {s.val[2], s.val[3]}};
 }
 
 static f32 scroll_step(const context& ui, f32 unit, f32 page) noexcept
@@ -1159,11 +1255,13 @@ shape_style internal::widget_shape(const context& ui, color base, f32 radius) no
 {
     auto& m = context_access::of(ui);
     shape_style s;
-    s.radius       = radii(radius);
-    s.fill_top     = lighten(base, m.style_.gradient);
-    s.fill_bottom  = darken(base, m.style_.gradient * 0.6f);
-    s.border       = m.style_.widget_border;
-    s.border_width = m.style_.border_width;
+    s.radius          = m.style_.corner_radii(radius);
+    s.corner_style    = m.style_.corner_styles();
+    s.fill_top        = lighten(base, m.style_.gradient);
+    s.fill_bottom     = darken(base, m.style_.gradient * 0.6f);
+    s.border          = m.style_.widget_border;
+    s.border_width    = m.style_.border_width;
+    s.gaussian_shadow = m.style_.gaussian_shadow;
     return s;
 }
 
@@ -1174,6 +1272,35 @@ rect internal::layout_place(context& ui, vec2 size) noexcept
     auto& m = context_access::of(ui);
     layout_state& l = m.layout_;
     const bool first_item = l.first;
+
+    if (l.in_hstack && m.hstack_depth_ > 0) {
+        auto& hs     = m.hstack_stack_[m.hstack_depth_ - 1];
+        const u8 idx = hs.cur_index;
+        if (idx < hs.widths.size()) {
+            hs.widths[idx] = size.x;
+            ++hs.cur_index;
+        }
+        const f32 x   = (idx == 0) ? hs.start_x : (hs.cursor_x + hs.dyn_gap);
+        hs.cursor_x   = x + size.x;
+        hs.measured_h = std::max(hs.measured_h, size.y);
+        l.first       = false;
+        l.same_line   = false;
+        l.next_halign = 0;
+        l.cursor_x    = hs.cursor_x;
+        l.line_top    = hs.top;
+        l.line_h      = hs.measured_h;
+        l.bottom      = hs.top + hs.measured_h;
+        l.right       = first_item ? hs.cursor_x : std::max(l.right, hs.cursor_x);
+
+        f32 dy          = 0.0f;
+        const f32 ref_h = hs.seeded_h > 0.0f ? std::max(hs.seeded_h, hs.measured_h) : hs.measured_h;
+        if (size.y > 0.0f && ref_h > size.y) {
+            if (hs.align_y == valign::center)      { dy = std::floor((ref_h - size.y) * 0.5f); }
+            else if (hs.align_y == valign::bottom) { dy = std::floor(ref_h - size.y); }
+        }
+        return rect::from_size({std::round(x), hs.top + dy}, size);
+    }
+
     vec2 pos;
     f32  target_h; // the height to center this item against: siblings already placed on this line, or (for a
                     // line's first item) a caller-supplied expectation such as a table row's known height. Purely
@@ -1196,7 +1323,13 @@ rect internal::layout_place(context& ui, vec2 size) noexcept
         target_h = l.line_h;
         l.line_h = std::max(l.line_h, size.y);
     } else {
-        pos        = {l.origin.x, l.first ? l.origin.y : l.line_top + l.line_h + m.style_.item_spacing};
+        f32 item_x = l.origin.x;
+        if (l.next_halign == static_cast<u8>(halign::center)) {
+            item_x = l.origin.x + std::max(0.0f, std::floor((l.width - size.x) * 0.5f));
+        } else if (l.next_halign == static_cast<u8>(halign::right)) {
+            item_x = l.origin.x + std::max(0.0f, std::floor(l.width - size.x));
+        }
+        pos        = {item_x, l.first ? l.origin.y : l.line_top + l.line_h + m.style_.item_spacing};
         l.line_top = pos.y;
         target_h   = l.line_h_seed;
         l.line_h   = size.y; // the line's real height starts at this item's own; a seed only ever centers, it
@@ -1205,18 +1338,23 @@ rect internal::layout_place(context& ui, vec2 size) noexcept
         // it takes no centering itself, and leaves the seed for whatever real content follows it on this line
         if (size.y > 0.0f) { l.line_h_seed = 0.0f; }
     }
-    l.first      = false;
-    l.flex_first = false;
-    l.same_line  = false;
-    l.cursor_x  = pos.x + size.x;
+    l.first       = false;
+    l.flex_first  = false;
+    l.same_line   = false;
+    l.next_halign = 0;
+    l.cursor_x    = pos.x + size.x;
     // the first item starts the extent: a layout scrolled above the screen has only negative positions, and a
     // `bottom` starting at 0 would inflate the content height. Uses the un-centered position: a short item next
     // to a tall one must not be seen as taking more room just because it was drawn lower to center it.
     l.bottom    = first_item ? pos.y + size.y : std::max(l.bottom, pos.y + size.y);
     l.right     = first_item ? pos.x + size.x : std::max(l.right, pos.x + size.x);
-    // shorter items sharing a line with a taller one are centered on it, not stuck at its top; a zero-height
+    // shorter items sharing a line with a taller one are aligned on it without inflating line height; a zero-height
     // placeholder has nothing to center and must not be nudged by a seed meant for the content drawn after it
-    const f32 dy = size.y > 0.0f ? std::max(0.0f, (target_h - size.y) * 0.5f) : 0.0f;
+    f32 dy = 0.0f;
+    if (size.y > 0.0f && target_h > size.y) {
+        if (l.line_valign == static_cast<u8>(valign::center))      { dy = (target_h - size.y) * 0.5f; }
+        else if (l.line_valign == static_cast<u8>(valign::bottom)) { dy = target_h - size.y; }
+    }
     return rect::from_size({pos.x, pos.y + dy}, size);
 }
 
@@ -1308,6 +1446,7 @@ id internal::widget_id(context& ui, std::string_view label) noexcept
     auto& m = context_access::of(ui);
     const id key = m.ids_.widget_id(label);
     if (m.inspect_.recording) { m.inspect_.note_label(key, visible_label(label)); }
+    if (m.sem_.enabled)       { m.sem_.note_label(key, visible_label(label)); }
     return key;
 }
 
@@ -1362,13 +1501,33 @@ interaction internal::interact_impl(context& ui, id key, const rect& r, bool in_
         }
         if (m.nav_.kbd_focus == key) {
             m.last_item_focused_ = true;
-            m.dl_.rect_outline(r.expanded(1.5f), m.style_.accent, m.style_.rounding * 0.8f, 2.0f);
+            m.dl_.rect_outline(r.expanded(1.5f), m.style_.accent, m.style_.corner_radii(m.style_.rounding * 0.8f), 2.0f, m.style_.corner_styles());
         }
     }
     if (m.inspect_.recording && key != 0) {
         m.inspect_.note_item(key, r.intersect(m.dl_.clip()), m.cur_window_, static_cast<u8>(m.ids_.depth()),
                                static_cast<u8>((out.hovered ? 1 : 0) | (out.held ? 2 : 0) | (out.pressed ? 4 : 0)),
                                static_cast<u8>(m.style_stack_.color_depth()), static_cast<u8>(m.style_stack_.var_depth()));
+    }
+    if (m.sem_.enabled && key != 0) {
+        semantic_action_kind act{};
+        if (m.disabled_depth_ == 0 && m.sem_.take_action(key, act)) {
+            if (act == semantic_action_kind::click) {
+                out.pressed          = true;
+                out.hovered          = true;
+                m.last_item_pressed_ = true;
+            } else if (act == semantic_action_kind::focus) {
+                m.nav_.kbd_focus     = key;
+                m.last_item_focused_ = true;
+            }
+        }
+        semantic_flags sf = semantic_flags::none;
+        if (out.hovered)                { sf = sf | semantic_flags::hovered; }
+        if (out.held)                   { sf = sf | semantic_flags::held; }
+        if (out.pressed)                { sf = sf | semantic_flags::pressed; }
+        if (m.nav_.kbd_focus == key)    { sf = sf | semantic_flags::focused; }
+        if (m.disabled_depth_ > 0)      { sf = sf | semantic_flags::disabled; }
+        m.sem_.note_item(key, r, r.intersect(m.dl_.clip()), m.cur_window_, sf);
     }
     return out;
 }
@@ -1674,16 +1833,16 @@ void context::pop_indent() noexcept
     m_->layout_.width    += step;
 }
 
-bool context::begin_row(u32 columns, f32 gap) noexcept
+bool context::begin_row(u32 columns, f32 gap, valign align_y) noexcept
 {
     if (columns == 0) { return false; }
     const u32 n = std::min(columns, max_row_cols);
     std::array<layout_col, max_row_cols> equal{};
     for (u32 i = 0; i < n; ++i) { equal[i] = col_weight(1.0f); }
-    return begin_row(std::span<const layout_col>{equal.data(), n}, gap);
+    return begin_row(std::span<const layout_col>{equal.data(), n}, gap, align_y);
 }
 
-bool context::begin_row(std::span<const layout_col> columns, f32 gap) noexcept
+bool context::begin_row(std::span<const layout_col> columns, f32 gap, valign align_y) noexcept
 {
     if (m_->cur_ == nullptr || columns.empty()) {
         return false;
@@ -1698,6 +1857,11 @@ bool context::begin_row(std::span<const layout_col> columns, f32 gap) noexcept
     const f32 avail = m_->layout_.next_width > 0.0f ? m_->layout_.next_width : m_->layout_.width;
     m_->layout_.next_width = 0.0f;
 
+    const u32 seq = m_->layout_.box_seq++;
+    const id  rkey = hash_id({reinterpret_cast<const char*>(&seq), sizeof(seq)}, current_seed(*this)) | 1ull;
+    const auto& hslot = m_->row_h_cache_[static_cast<u32>(rkey >> 16) & (m_->row_h_cache_.size() - 1)];
+    const f32 seeded_h = (hslot.key == rkey) ? hslot.height : 0.0f;
+
     f32 fixed_sum  = 0.0f;
     f32 weight_sum = 0.0f;
     for (u32 i = 0; i < count; ++i) {
@@ -1706,15 +1870,18 @@ bool context::begin_row(std::span<const layout_col> columns, f32 gap) noexcept
     }
     const f32 gaps       = count > 1 ? spacing * static_cast<f32>(count - 1) : 0.0f;
     const f32 flex_avail = std::max(avail - gaps - fixed_sum, 0.0f);
-    const f32 top        = m_->layout_.first ? m_->layout_.origin.y
-                                             : m_->layout_.line_top + m_->layout_.line_h + m_->style_.item_spacing;
+    const f32 top        = layout_next_y(*this);
 
     impl::row_frame& f = m_->row_stack_[m_->row_depth_++];
     f.saved      = m_->layout_;
+    f.cache_key  = rkey;
     f.top        = top;
+    f.avail_w    = avail;
+    f.seeded_h   = seeded_h;
     f.max_bottom = top;
     f.col_count  = count;
     f.col_index  = 0;
+    f.align_y    = align_y;
 
     f32 x = m_->layout_.origin.x;
     for (u32 i = 0; i < count; ++i) {
@@ -1731,6 +1898,10 @@ bool context::begin_row(std::span<const layout_col> columns, f32 gap) noexcept
     m_->layout_.origin       = {f.col_x[0], f.top};
     m_->layout_.width        = f.col_w[0];
     m_->layout_.bound_bottom = f.saved.bound_bottom;
+    if (align_y != valign::top && seeded_h > 0.0f) {
+        m_->layout_.line_h_seed = seeded_h;
+        m_->layout_.line_valign = static_cast<u8>(align_y);
+    }
     return true;
 }
 
@@ -1752,6 +1923,10 @@ bool context::row_next() noexcept
     m_->layout_.origin       = {f.col_x[f.col_index], f.top};
     m_->layout_.width        = f.col_w[f.col_index];
     m_->layout_.bound_bottom = f.saved.bound_bottom;
+    if (f.align_y != valign::top && f.seeded_h > 0.0f) {
+        m_->layout_.line_h_seed = f.seeded_h;
+        m_->layout_.line_valign = static_cast<u8>(f.align_y);
+    }
     return true;
 }
 
@@ -1761,13 +1936,132 @@ void context::end_row() noexcept
         return;
     }
     const impl::row_frame f = m_->row_stack_[--m_->row_depth_];
-    const f32 bottom = m_->layout_.first ? f.max_bottom : std::max(f.max_bottom, m_->layout_.bottom);
-    const f32 right  = m_->layout_.first ? f.max_right  : std::max(f.max_right, m_->layout_.right);
-    m_->layout_            = f.saved;
-    m_->layout_.same_line  = false;
+    const f32 bottom   = m_->layout_.first ? f.max_bottom : std::max(f.max_bottom, m_->layout_.bottom);
+    const f32 right    = m_->layout_.first ? f.max_right  : std::max(f.max_right, m_->layout_.right);
+    const f32 actual_h = std::max(0.0f, bottom - f.top);
+
+    auto& hslot  = m_->row_h_cache_[static_cast<u32>(f.cache_key >> 16) & (m_->row_h_cache_.size() - 1)];
+    hslot.key    = f.cache_key;
+    hslot.height = actual_h;
+
+    m_->last_row_.col_x     = f.col_x;
+    m_->last_row_.col_w     = f.col_w;
+    m_->last_row_.col_count = f.col_count;
+    m_->last_row_.top       = f.top;
+    m_->last_row_.bottom    = std::max(bottom, f.top);
+
+    m_->layout_           = f.saved;
+    m_->layout_.same_line = false;
     if (bottom > f.top) {
-        (void)layout_place(*this, {std::max(right - f.saved.origin.x, 0.0f), bottom - f.top});
+        (void)layout_place(*this, {std::max({right - f.saved.origin.x, f.avail_w, 0.0f}), actual_h});
     }
+    m_->last_item_key_  = f.cache_key;
+    m_->last_item_rect_ = {{f.saved.origin.x, f.top}, {f.saved.origin.x + f.avail_w, std::max(bottom, f.top)}};
+}
+
+bool context::begin_hstack(std::string_view id_label, const hstack_options& opt) noexcept
+{
+    if (m_->cur_ == nullptr) { return false; }
+    if (m_->hstack_depth_ >= max_row_depth) {
+        report_limit(*this, STRATA_DIAG("hstack nesting (max_row_depth)"), max_row_depth);
+        return false;
+    }
+    const f32 spacing = opt.gap >= 0.0f ? opt.gap : m_->style_.item_spacing;
+    if (opt.wrap) {
+        impl::hstack_frame& f = m_->hstack_stack_[m_->hstack_depth_++];
+        f         = {};
+        f.wrapped = true;
+        begin_flex({.gap_x = spacing, .gap_y = spacing});
+        m_->layout_.line_valign = static_cast<u8>(opt.align_y);
+        return true;
+    }
+
+    m_->layout_.same_line = false;
+    const f32 avail = m_->layout_.next_width > 0.0f ? m_->layout_.next_width : m_->layout_.width;
+    m_->layout_.next_width = 0.0f;
+
+    const u32 seq = m_->layout_.box_seq++;
+    const id  key = (id_label.empty()
+                         ? hash_id({reinterpret_cast<const char*>(&seq), sizeof(seq)}, current_seed(*this))
+                         : widget_id(*this, id_label)) | 1ull;
+    const auto& slot = m_->hstack_cache_[static_cast<u32>(key >> 16) & (m_->hstack_cache_.size() - 1)];
+    const bool warm  = (slot.key == key && slot.count > 0);
+
+    const f32 origin_x = m_->layout_.origin.x;
+    const f32 top      = layout_next_y(*this);
+    f32 start_x        = origin_x;
+    f32 dyn_gap        = spacing;
+
+    if (warm) {
+        f32 sum_w = 0.0f;
+        for (u8 i = 0; i < slot.count; ++i) { sum_w += slot.widths[i]; }
+        const f32 fixed_gaps = slot.count > 1 ? spacing * static_cast<f32>(slot.count - 1) : 0.0f;
+        const f32 total_w    = sum_w + fixed_gaps;
+        switch (opt.mode) {
+        case justify::start:
+            start_x = origin_x;
+            break;
+        case justify::center:
+            start_x = origin_x + std::max(0.0f, std::floor((avail - total_w) * 0.5f));
+            break;
+        case justify::end:
+            start_x = origin_x + std::max(0.0f, std::floor(avail - total_w));
+            break;
+        case justify::space_between:
+            start_x = origin_x;
+            if (slot.count >= 2) {
+                dyn_gap = std::max(spacing, (avail - sum_w) / static_cast<f32>(slot.count - 1));
+            }
+            break;
+        }
+    }
+
+    impl::hstack_frame& f = m_->hstack_stack_[m_->hstack_depth_++];
+    f              = {};
+    f.saved        = m_->layout_;
+    f.key          = key;
+    f.origin_x     = origin_x;
+    f.avail_w      = avail;
+    f.top          = top;
+    f.gap          = spacing;
+    f.seeded_h     = warm ? slot.height : 0.0f;
+    f.start_x      = start_x;
+    f.dyn_gap      = dyn_gap;
+    f.cursor_x     = start_x;
+    f.cached_count = warm ? slot.count : 0;
+    f.mode         = opt.mode;
+    f.align_y      = opt.align_y;
+
+    m_->layout_              = {};
+    m_->layout_.origin       = {origin_x, top};
+    m_->layout_.width        = avail;
+    m_->layout_.bound_bottom = f.saved.bound_bottom;
+    m_->layout_.in_hstack    = true;
+    return true;
+}
+
+void context::end_hstack() noexcept
+{
+    if (m_->hstack_depth_ == 0) { return; }
+    const impl::hstack_frame f = m_->hstack_stack_[--m_->hstack_depth_];
+    if (f.wrapped) {
+        end_flex();
+        return;
+    }
+
+    auto& slot  = m_->hstack_cache_[static_cast<u32>(f.key >> 16) & (m_->hstack_cache_.size() - 1)];
+    slot.key    = f.key;
+    slot.count  = f.cur_index;
+    slot.height = f.measured_h;
+    slot.widths = f.widths;
+
+    m_->layout_           = f.saved;
+    m_->layout_.same_line = false;
+    if (f.cur_index > 0 && f.measured_h > 0.0f) {
+        (void)layout_place(*this, {std::max(f.avail_w, f.cursor_x - f.origin_x), f.measured_h});
+    }
+    m_->last_item_key_  = f.key;
+    m_->last_item_rect_ = {{f.origin_x, f.top}, {f.origin_x + f.avail_w, f.top + f.measured_h}};
 }
 
 // a small square control laid into the right end of the row just submitted
@@ -2048,6 +2342,7 @@ bool context::button(std::string_view label, std::string_view id_extra)
 
     const rect r = layout_place(*this, {w, std::max(frame_height(), tsize.y + m_->style_.frame_padding.y * 2.0f)});
     const interaction in = interact(*this, key, r);
+    if (m_->sem_.enabled) { m_->sem_.annotate(key, semantic_role::button); }
 
     const press_anim a = button_anim(*this, key, in);
 
@@ -2080,6 +2375,7 @@ bool context::icon_button(font_id icon_font, std::string_view icon, std::string_
     }
     const rect r = layout_place(*this, {w, frame_height()});
     const interaction in = interact(*this, key, r);
+    if (m_->sem_.enabled) { m_->sem_.annotate(key, semantic_role::button); }
 
     const press_anim a = button_anim(*this, key, in);
 
@@ -2133,6 +2429,10 @@ bool context::checkbox(std::string_view label, bool& value)
         value   = !value;
         changed = true;
     }
+    if (m_->sem_.enabled) {
+        m_->sem_.annotate(key, semantic_role::checkbox, value ? semantic_flags::checked : semantic_flags::none,
+                          value ? "true" : "false");
+    }
 
     anim_slot& a = anim_for(*this, key);
     a.hover  = approach(*this, a.hover, in.hovered ? 1.0f : 0.0f);
@@ -2179,6 +2479,10 @@ bool context::toggle(std::string_view label, bool& value)
     if (in.pressed) {
         value   = !value;
         changed = true;
+    }
+    if (m_->sem_.enabled) {
+        m_->sem_.annotate(key, semantic_role::toggle, value ? semantic_flags::checked : semantic_flags::none,
+                          value ? "on" : "off");
     }
 
     anim_slot& a = anim_for(*this, key);
@@ -2246,6 +2550,7 @@ bool context::slider_f32(std::string_view label, f32& value, f32 lo, f32 hi, int
         }
     }
     value = std::clamp(value, lo, hi);
+    if (m_->sem_.enabled) { m_->sem_.annotate_range(key, semantic_role::slider, value, lo, hi); }
 
     anim_slot& a = anim_for(*this, key);
     a.hover  = approach(*this, a.hover, in.hovered || in.held ? 1.0f : 0.0f);
@@ -2299,18 +2604,24 @@ void context::begin_flex(const flex_options& opt) noexcept
     if (m_->cur_ == nullptr) { return; }
     const f32 w = opt.max_width > 0.0f ? opt.max_width : content_width();
     layout_state& l = m_->layout_;
-    l.flex_wrap  = true;
-    l.flex_first = !l.first && !l.same_line;
-    l.flex_gap_x = std::max(opt.gap_x, 0.0f);
-    l.flex_gap_y = std::max(opt.gap_y, 0.0f);
-    l.flex_right = l.origin.x + w;
+    l.flex_top     = layout_next_y(*this);
+    l.flex_avail_w = w;
+    l.flex_wrap    = true;
+    l.flex_first   = !l.first && !l.same_line;
+    l.flex_gap_x   = std::max(opt.gap_x, 0.0f);
+    l.flex_gap_y   = std::max(opt.gap_y, 0.0f);
+    l.flex_right   = l.origin.x + w;
 }
 
 void context::end_flex() noexcept
 {
-    m_->layout_.flex_wrap  = false;
-    m_->layout_.flex_first = false;
-    m_->layout_.same_line  = false;
+    const f32 bot = m_->layout_.first ? m_->layout_.flex_top : std::max(m_->layout_.bottom, m_->layout_.flex_top);
+    m_->last_item_rect_     = {{m_->layout_.origin.x, m_->layout_.flex_top},
+                               {m_->layout_.origin.x + m_->layout_.flex_avail_w, bot}};
+    m_->layout_.flex_wrap   = false;
+    m_->layout_.flex_first  = false;
+    m_->layout_.same_line   = false;
+    m_->layout_.line_valign = static_cast<u8>(valign::center);
 }
 
 void context::set_keyboard_nav(bool on) noexcept

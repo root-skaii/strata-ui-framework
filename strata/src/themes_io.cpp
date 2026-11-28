@@ -112,6 +112,77 @@ constexpr std::array<color_key, 16> color_keys = {{
     return true;
 }
 
+[[nodiscard]] std::string_view corner_shape_name(corner_kind k) noexcept
+{
+    switch (k) {
+    case corner_kind::chamfer:  return "chamfer";
+    case corner_kind::squircle: return "squircle";
+    case corner_kind::scoop:    return "scoop";
+    default:                    return "round";
+    }
+}
+
+[[nodiscard]] bool parse_corner_shape(std::string_view s, corner_kind& out) noexcept
+{
+    if (iequals(s, "round"))    { out = corner_kind::round;    return true; }
+    if (iequals(s, "chamfer"))  { out = corner_kind::chamfer;  return true; }
+    if (iequals(s, "bevel"))    { out = corner_kind::chamfer;  return true; }
+    if (iequals(s, "squircle")) { out = corner_kind::squircle; return true; }
+    if (iequals(s, "scoop"))    { out = corner_kind::scoop;    return true; }
+    return false;
+}
+
+[[nodiscard]] bool parse_bool(std::string_view s, bool& out) noexcept
+{
+    if (iequals(s, "true") || s == "1" || iequals(s, "yes") || iequals(s, "on"))   { out = true;  return true; }
+    if (iequals(s, "false") || s == "0" || iequals(s, "no") || iequals(s, "off"))  { out = false; return true; }
+    return false;
+}
+
+void append_corner_mask(std::string& out, corners m)
+{
+    if (m == corners::all)    { out += "all"; return; }
+    if (m == corners::none)   { out += "none"; return; }
+    if (m == corners::top)    { out += "top"; return; }
+    if (m == corners::bottom) { out += "bottom"; return; }
+    bool any = false;
+    const auto add = [&](corners c, std::string_view name) {
+        if (has_corner(m, c)) {
+            if (any) { out.push_back(','); }
+            out += name;
+            any = true;
+        }
+    };
+    add(corners::tl, "tl");
+    add(corners::tr, "tr");
+    add(corners::br, "br");
+    add(corners::bl, "bl");
+}
+
+[[nodiscard]] bool parse_corner_mask(std::string_view s, corners& out) noexcept
+{
+    if (iequals(s, "all"))    { out = corners::all;    return true; }
+    if (iequals(s, "none"))   { out = corners::none;   return true; }
+    if (iequals(s, "top"))    { out = corners::top;    return true; }
+    if (iequals(s, "bottom")) { out = corners::bottom; return true; }
+    corners mask = corners::none;
+    bool    any  = false;
+    while (!s.empty()) {
+        const std::size_t sep = s.find_first_of(",| ");
+        const std::string_view tok = trim(s.substr(0, sep));
+        s = sep == std::string_view::npos ? std::string_view{} : trim(s.substr(sep + 1));
+        if (tok.empty()) { continue; }
+        if (iequals(tok, "tl"))      { mask = mask | corners::tl; any = true; }
+        else if (iequals(tok, "tr")) { mask = mask | corners::tr; any = true; }
+        else if (iequals(tok, "br")) { mask = mask | corners::br; any = true; }
+        else if (iequals(tok, "bl")) { mask = mask | corners::bl; any = true; }
+        else { return false; }
+    }
+    if (!any) { return false; }
+    out = mask;
+    return true;
+}
+
 [[nodiscard]] bool parse_number(std::string_view s, f32& out) noexcept
 {
     if (s.empty()) { return false; }
@@ -183,6 +254,14 @@ std::string to_string(const style& s, std::string_view name)
     append_number(out, s.frame_padding.x);
     out += "\nframe_padding_y = ";
     append_number(out, s.frame_padding.y);
+    out += "\ncorner_shape = ";
+    out += corner_shape_name(s.corner_shape);
+    out += "\ncorner_mask = ";
+    append_corner_mask(out, s.corner_mask);
+    out += "\ngaussian_shadow = ";
+    out += s.gaussian_shadow ? "true" : "false";
+    out += "\nglass_refract = ";
+    out += s.glass_refract ? "true" : "false";
     out += "\n";
     for (const color_key& k : color_keys) {
         out += k.name;
@@ -234,6 +313,26 @@ theme_result from_string(std::string_view text, style& s)
             if (!parse_number(value, v)) { problem(result.invalid); continue; }
             (iequals(key, "frame_padding_x") ? s.frame_padding.x : s.frame_padding.y) = v;
             ++result.applied;
+            continue;
+        }
+        if (iequals(key, "corner_shape")) {
+            corner_kind ck{};
+            if (parse_corner_shape(value, ck)) { s.corner_shape = ck; ++result.applied; } else { problem(result.invalid); }
+            continue;
+        }
+        if (iequals(key, "corner_mask")) {
+            corners cm{};
+            if (parse_corner_mask(value, cm)) { s.corner_mask = cm; ++result.applied; } else { problem(result.invalid); }
+            continue;
+        }
+        if (iequals(key, "gaussian_shadow")) {
+            bool b{};
+            if (parse_bool(value, b)) { s.gaussian_shadow = b; ++result.applied; } else { problem(result.invalid); }
+            continue;
+        }
+        if (iequals(key, "glass_refract")) {
+            bool b{};
+            if (parse_bool(value, b)) { s.glass_refract = b; ++result.applied; } else { problem(result.invalid); }
             continue;
         }
         bool found = false;

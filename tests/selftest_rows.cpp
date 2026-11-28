@@ -558,6 +558,59 @@ void test_overlap_hover()
     CHECK(!row_hovered);
 }
 
+void test_hstack_and_row_alignment()
+{
+    harness h;
+    rect hs_box{}, left_item{}, right_item{};
+    rect row_box{}, col0{}, col1{}, tall_cell{}, short_cell{};
+    rect centered_item{}, right_aligned_item{}, full_w{};
+
+    const auto build = [&] {
+        if (auto w = h.ui.window("w", {0.0f, 0.0f}, {360.0f, 360.0f}, plain_window)) {
+            full_w = h.ui.custom_item("probe_full", {0.0f, 10.0f}).bounds;
+
+            if (auto hs = h.ui.hstack("hdr", {.gap = 8.0f, .mode = justify::space_between, .align_y = valign::center})) {
+                left_item  = h.ui.custom_item("lhs", {80.0f, 30.0f}).bounds;
+                right_item = h.ui.custom_item("rhs", {40.0f, 16.0f}).bounds;
+            }
+            hs_box = h.ui.item_rect();
+
+            if (auto r = h.ui.row({col_weight(1.0f), col_weight(2.0f)}, 6.0f, valign::center)) {
+                tall_cell = h.ui.custom_item("tall", {0.0f, 34.0f}).bounds;
+                h.ui.row_next();
+                short_cell = h.ui.custom_item("shrt", {0.0f, 18.0f}).bounds;
+            }
+            row_box = h.ui.item_rect();
+            col0    = h.ui.last_row_column_rect(0);
+            col1    = h.ui.last_row_column_rect(1);
+
+            h.ui.set_next_item_align(halign::center);
+            centered_item = h.ui.custom_item("cnt", {100.0f, 20.0f}).bounds;
+
+            h.ui.set_next_item_align(halign::right);
+            right_aligned_item = h.ui.custom_item("rgt", {70.0f, 20.0f}).bounds;
+        }
+    };
+    h.frames(build, 3);
+
+    // hstack space_between spans full content width, pins items to edges, centers vertically without height inflation
+    CHECK(near_eq(hs_box.width(), full_w.width(), 1.0f));
+    CHECK(near_eq(hs_box.height(), 30.0f, 0.5f));
+    CHECK(near_eq(left_item.min.x, full_w.min.x, 1.0f));
+    CHECK(near_eq(right_item.max.x, full_w.max.x, 1.0f));
+    CHECK(near_eq(left_item.center().y, right_item.center().y, 1.5f));
+
+    // row valign::center centers shorter cells against the row height without feedback height growth across frames
+    CHECK(near_eq(row_box.height(), 34.0f, 0.5f));
+    CHECK(near_eq(tall_cell.center().y, short_cell.center().y, 1.5f));
+    CHECK(h.ui.last_row_column_count() == 2);
+    CHECK(near_eq(col1.width(), col0.width() * 2.0f, 2.0f));
+
+    // set_next_item_align centers / right-aligns fixed-width items within content width
+    CHECK(near_eq(centered_item.center().x, full_w.center().x, 1.5f));
+    CHECK(near_eq(right_aligned_item.max.x, full_w.max.x, 1.5f));
+}
+
 } // namespace
 
 void run_rows_tests()
@@ -567,6 +620,7 @@ void run_rows_tests()
     test_extra_id();
     test_item_overlap();
     test_overlap_hover();
+    test_hstack_and_row_alignment();
     test_double_click_and_buttons();
     test_right_gutter();
     test_navigation();

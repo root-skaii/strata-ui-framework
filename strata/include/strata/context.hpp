@@ -191,14 +191,100 @@ struct diagnostics_hook {
     void* user                                               = nullptr;
 };
 
+// semantic UI tree (accessibility bridges, deterministic tests, and AI-agent inspection / control)
+enum class semantic_role : u8 {
+    unknown = 0,
+    window,
+    button,
+    checkbox,
+    toggle,
+    radio,
+    slider,
+    text_input,
+    combo,
+    tab,
+    selectable,
+    tree_item,
+    menu_item,
+    custom,
+};
+
+enum class semantic_flags : u16 {
+    none     = 0,
+    hovered  = 1u << 0,
+    held     = 1u << 1,
+    pressed  = 1u << 2,
+    focused  = 1u << 3,
+    disabled = 1u << 4,
+    checked  = 1u << 5,
+    selected = 1u << 6,
+    expanded = 1u << 7,
+    clipped  = 1u << 8,
+};
+
+[[nodiscard]] constexpr semantic_flags operator|(semantic_flags a, semantic_flags b) noexcept
+{
+    return static_cast<semantic_flags>(static_cast<u16>(a) | static_cast<u16>(b));
+}
+
+[[nodiscard]] constexpr bool has_semantic_flag(semantic_flags set, semantic_flags f) noexcept
+{
+    return (static_cast<u16>(set) & static_cast<u16>(f)) != 0;
+}
+
+struct semantic_node {
+    id                   key{};
+    id                   window{};
+    semantic_role        role{semantic_role::unknown};
+    semantic_flags       flags{semantic_flags::none};
+    rect                 bounds{};
+    std::array<char, 64> label{};
+    u8                   label_len{};
+    std::array<char, 64> value{};
+    u8                   value_len{};
+    f32                  num_value{};
+    f32                  num_min{};
+    f32                  num_max{};
+    bool                 has_range{};
+
+    [[nodiscard]] std::string_view name() const noexcept { return {label.data(), label_len}; }
+    [[nodiscard]] std::string_view value_text() const noexcept { return {value.data(), value_len}; }
+};
+
+enum class semantic_action_kind : u8 {
+    click,
+    focus,
+};
+
+struct semantic_audit_issue {
+    std::string_view kind; // "contrast", "overlap", "degenerate"
+    id               a{};
+    id               b{};
+    std::string      detail;
+};
+
+// damped spring parameters (unit mass): damping = 2 * sqrt(stiffness) is critically damped (no overshoot)
+struct spring_params {
+    f32 stiffness = 320.0f;
+    f32 damping   = 28.0f;
+
+    [[nodiscard]] static constexpr spring_params snappy() noexcept { return {420.0f, 38.0f}; }
+    [[nodiscard]] static constexpr spring_params gentle() noexcept { return {180.0f, 24.0f}; }
+    [[nodiscard]] static constexpr spring_params bouncy() noexcept { return {340.0f, 16.0f}; }
+};
+
 // style ---------------------------------------------------------------------
 
 struct style {
     f32  padding      = 12.0f;
     f32  item_spacing = 7.0f;
     f32  rounding     = 8.0f;
+    corner_kind corner_shape = corner_kind::round; // geometry of shaped corners (round, chamfer, squircle, scoop)
+    corners     corner_mask  = corners::all;       // which corners are shaped (unmasked corners stay sharp)
     f32  border_width = 1.0f;
     f32  shadow_blur  = 16.0f;   // 0 disables window / knob shadows
+    bool gaussian_shadow = false; // true = analytical erf Gaussian shadow falloff
+    bool glass_refract   = false; // true = optical bevel refraction and specular rim on acrylic backdrops
     f32  gradient     = 0.10f;   // vertical lighten/darken applied to widget fills
     f32  anim_speed   = 12.0f;
     // no easing: hover, toggle, scroll and dock animations jump to their end state (win32_platform::appearance() reports the
@@ -237,6 +323,16 @@ struct style {
     // default chart series colours in turn; alpha 0 = the accent
     std::array<color, 6> series{color{0, 0, 0, 0}, color::from_hex(0x19c2b4ff), color::from_hex(0xffb454ff),
                                 color::from_hex(0xf0568fff), color::from_hex(0xa78bfaff), color::from_hex(0x7bc74dff)};
+
+    [[nodiscard]] constexpr std::array<f32, 4> corner_radii(f32 r, corners which = corners::all) const noexcept
+    {
+        return radii(r, which & corner_mask);
+    }
+
+    [[nodiscard]] constexpr corner_kinds corner_styles() const noexcept
+    {
+        return corners_all(corner_shape);
+    }
 };
 
 // style members push_color / push_var can override
@@ -663,9 +759,11 @@ struct plot_series {
 
 // a styled byte range [start, end) of a text field (font, colour, style); see context::input_spans
 struct text_span {
+    static constexpr font_id inherit_font = ~font_id{0};
+
     u32        start{};
     u32        end{};
-    font_id    font{0};
+    font_id    font{inherit_font};           // inherit_font: keep the field's own font
     color      col{0, 0, 0, 0};              // alpha 0: the field's own text color
     text_flags style{text_flags::none};
 };
@@ -1147,6 +1245,18 @@ private:
     context* ctx_;
 };
 
+// horizontal / vertical item alignment and distribution for rows and stacks
+enum class halign : u8 { left, center, right, stretch };
+enum class valign : u8 { top, center, bottom };
+enum class justify : u8 { start, center, end, space_between };
+
+struct hstack_options {
+    f32     gap{-1.0f};               // < 0 uses style::item_spacing
+    justify mode{justify::start};     // start, center, end, space_between
+    valign  align_y{valign::center};  // top, center, bottom
+    bool    wrap{false};              // true wraps overflowing items onto the next line
+};
+
 // one column of begin_row() / row(): fixed logical pixels, or a proportional share of the remaining width
 struct layout_col {
     f32 fixed{};  // > 0: exact width
@@ -1163,6 +1273,21 @@ public:
 
     row_scope(const row_scope&)            = delete;
     row_scope& operator=(const row_scope&) = delete;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return open_; }
+
+private:
+    context* ctx_;
+    bool     open_;
+};
+
+class hstack_scope {
+public:
+    hstack_scope(context& ctx, bool open) noexcept : ctx_{&ctx}, open_{open} {}
+    ~hstack_scope();
+
+    hstack_scope(const hstack_scope&)            = delete;
+    hstack_scope& operator=(const hstack_scope&) = delete;
 
     [[nodiscard]] explicit operator bool() const noexcept { return open_; }
 
@@ -1412,26 +1537,37 @@ public:
     // advances below the tallest one. gap < 0 uses style::item_spacing.
     //   if (auto r = ui.row(3)) { ui.button("Cancel"); ui.row_next(); ui.button("Apply"); ui.row_next(); ui.button("OK"); }
     //   if (auto r = ui.row({col_fixed(100), col_weight(1), col_fixed(64)})) { ... }
-    bool begin_row(u32 columns, f32 gap = -1.0f) noexcept;
-    bool begin_row(std::span<const layout_col> columns, f32 gap = -1.0f) noexcept;
-    bool begin_row(std::initializer_list<layout_col> columns, f32 gap = -1.0f) noexcept
+    bool begin_row(u32 columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept;
+    bool begin_row(std::span<const layout_col> columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept;
+    bool begin_row(std::initializer_list<layout_col> columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept
     {
-        return begin_row(std::span<const layout_col>{columns.begin(), columns.size()}, gap);
+        return begin_row(std::span<const layout_col>{columns.begin(), columns.size()}, gap, align_y);
     }
     bool row_next() noexcept;
     void end_row() noexcept;
-    [[nodiscard]] row_scope row(u32 columns, f32 gap = -1.0f) noexcept { return {*this, begin_row(columns, gap)}; }
-    [[nodiscard]] row_scope row(std::span<const layout_col> columns, f32 gap = -1.0f) noexcept { return {*this, begin_row(columns, gap)}; }
+    [[nodiscard]] row_scope row(u32 columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept { return {*this, begin_row(columns, gap, align_y)}; }
+    [[nodiscard]] row_scope row(std::span<const layout_col> columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept { return {*this, begin_row(columns, gap, align_y)}; }
+
+    // horizontal stack: items keep their natural/explicit widths and distribute via start / center / end / space_between
+    bool begin_hstack(std::string_view id, const hstack_options& opt = {}) noexcept;
+    void end_hstack() noexcept;
+    [[nodiscard]] hstack_scope hstack(std::string_view id, const hstack_options& opt = {}) noexcept { return {*this, begin_hstack(id, opt)}; }
+
+    // column track geometry of the most recently ended row() (for visual layout tools & splitters)
+    [[nodiscard]] u32  last_row_column_count() const noexcept;
+    [[nodiscard]] rect last_row_column_rect(u32 col) const noexcept;
 
     // responsive wrapping horizontal container: child widgets flow left-to-right and wrap onto the next line
     void begin_flex(const flex_options& opt = {}) noexcept;
     void end_flex() noexcept;
-    [[nodiscard]] row_scope row(std::initializer_list<layout_col> columns, f32 gap = -1.0f) noexcept
+    [[nodiscard]] row_scope row(std::initializer_list<layout_col> columns, f32 gap = -1.0f, valign align_y = valign::top) noexcept
     {
-        return {*this, begin_row(columns, gap)};
+        return {*this, begin_row(columns, gap, align_y)};
     }
     // width of the next widget (slider, input, combo, progress, button)
     void set_next_item_width(f32 w) noexcept;
+    // horizontal alignment of the next single-line item within the available layout width
+    void set_next_item_align(halign align) noexcept;
 
     // `icon` is drawn with `icon_font` (see icons.hpp), the label with the current font
     bool icon_button(font_id icon_font, std::string_view icon, std::string_view label = {});
@@ -2144,8 +2280,24 @@ public:
     void debug_inspector_pick(bool on) noexcept;
     [[nodiscard]] id debug_inspector_picked() const noexcept;
 
+    // semantic UI tree (opt-in; zero overhead while disabled): exposes roles, bounds, values, deterministic
+    // actions, JSON snapshots, and automated UX layout / APCA contrast audits
+    void set_semantics_enabled(bool on) noexcept;
+    [[nodiscard]] bool semantics_enabled() const noexcept;
+    [[nodiscard]] std::span<const semantic_node> semantic_tree() const noexcept;
+    [[nodiscard]] const semantic_node* find_semantic(std::string_view label, semantic_role role = semantic_role::unknown) const noexcept;
+    void queue_semantic_action(id target, semantic_action_kind action = semantic_action_kind::click);
+    [[nodiscard]] std::vector<semantic_audit_issue> audit_ui() const;
+    [[nodiscard]] std::string semantic_json() const;
+
+    using spring_params = strata::spring_params;
+
     // per-key value easing toward `target` at the theme's speed (or `speed`, 1/s); starts at `target`
     [[nodiscard]] f32 animate(std::string_view key, f32 target, f32 speed = 0.0f);
+    // per-key analytical spring simulation toward `target` with continuous velocity; starts at `target`
+    [[nodiscard]] f32 animate_spring(std::string_view key, f32 target, spring_params params = {});
+    // automatic FLIP layout transition: springs all four edges of a rect toward `target` with continuous momentum
+    [[nodiscard]] rect animate_rect(std::string_view key, const rect& target, spring_params params = {});
 
     [[nodiscard]] f32  content_width() const noexcept;
     // scrollbar width (already subtracted from content_width() when shown), and the visible rect of the innermost
@@ -2208,6 +2360,49 @@ public:
     // several at once, popped at scope end
     //   auto danger = ui.style_overrides({override_color(style_color::accent, red), override_var(style_var::rounding, 14)});
     [[nodiscard]] style_scope style_overrides(std::initializer_list<style_override> list) noexcept;
+
+    // scoped corner geometry override (restores corner_shape, corner_mask, and optional rounding on destruction)
+    class corner_scope {
+    public:
+        corner_scope(context& ui, corner_kind shape, corners mask, f32 rounding) noexcept
+            : ui_{&ui}
+            , prev_shape_{ui.theme().corner_shape}
+            , prev_mask_{ui.theme().corner_mask}
+            , prev_rounding_{ui.theme().rounding}
+        {
+            ui.theme().corner_shape = shape;
+            ui.theme().corner_mask  = mask;
+            if (rounding >= 0.0f) { ui.theme().rounding = rounding; }
+        }
+        ~corner_scope()
+        {
+            if (ui_ != nullptr) {
+                ui_->theme().corner_shape = prev_shape_;
+                ui_->theme().corner_mask  = prev_mask_;
+                ui_->theme().rounding     = prev_rounding_;
+            }
+        }
+        corner_scope(const corner_scope&)            = delete;
+        corner_scope& operator=(const corner_scope&) = delete;
+        corner_scope(corner_scope&& o) noexcept
+            : ui_{std::exchange(o.ui_, nullptr)}
+            , prev_shape_{o.prev_shape_}
+            , prev_mask_{o.prev_mask_}
+            , prev_rounding_{o.prev_rounding_}
+        {}
+        corner_scope& operator=(corner_scope&&) = delete;
+
+    private:
+        context*    ui_{};
+        corner_kind prev_shape_{};
+        corners     prev_mask_{};
+        f32         prev_rounding_{};
+    };
+
+    [[nodiscard]] corner_scope with_corners(corner_kind shape, corners mask = corners::all, f32 rounding = -1.0f) noexcept
+    {
+        return corner_scope{*this, shape, mask, rounding};
+    }
 
     // access ---------------------------------------------------------------
     [[nodiscard]] strata::style&       theme() noexcept;
