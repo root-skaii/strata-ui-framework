@@ -949,7 +949,7 @@ void draw_list::corner_brackets(const rect& r, color c, f32 thickness, f32 arm)
     bar(r.max.x - t,   r.max.y - leg, r.max.x, r.max.y);
 }
 
-void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_flags style)
+void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_flags style, f32 letter_spacing)
 {
     if (c.a == 0 || s.empty() || atlas_ == nullptr) {
         return;
@@ -984,6 +984,7 @@ void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_f
     const f32  slant     = italic ? 0.21f : 0.0f;                     // how far the top of a glyph leans right
     const f32  smear     = bold ? std::max(1.0f, std::round(lh * 0.05f)) : 0.0f; // the second strike, in physical pixels
     const f32  asc       = atlas_->ascent_px(font);
+    const f32  track_px  = letter_spacing * scale_;
 
     const u32 quads = bold ? 2u : 1u;
 
@@ -1046,7 +1047,7 @@ void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_f
         }
 
         if (prev != 0) {
-            pen.x += atlas_->kerning_px(font, prev, cp);
+            pen.x += atlas_->kerning_px(font, prev, cp) + track_px;
         }
         prev = cp;
 
@@ -1090,9 +1091,8 @@ void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_f
             }
         }
         pen.x += g.advance;
-        // the rest of this line lies right of the clip (a line height of slack covers bearings, slant and bold):
-        // jump to the next line instead of decoding and kerning glyphs nobody sees
-        if (pen.x - lh > clip.max.x) {
+        // negative tracking can step back inside the clip, so only skip ahead when tracking is non-negative
+        if (track_px >= 0.0f && pen.x - lh > clip.max.x) {
             const std::size_t nl = s.find('\n');
             if (nl == std::string_view::npos) { break; }
             s.remove_prefix(nl);
@@ -1111,16 +1111,16 @@ void draw_list::text(vec2 pos, color c, std::string_view s, font_id font, text_f
     }
 }
 
-void draw_list::text_centered(const rect& r, color c, std::string_view s, font_id font, text_flags style)
+void draw_list::text_centered(const rect& r, color c, std::string_view s, font_id font, text_flags style, f32 letter_spacing)
 {
     if (c.a == 0 || s.empty() || atlas_ == nullptr) {
         return;
     }
-    const vec2 sz  = atlas_->measure(font, s);
+    const vec2 sz  = atlas_->measure(font, s, letter_spacing);
     const vec2 cap = atlas_->cap_bounds(font);
     const f32  x   = r.center().x - sz.x * 0.5f;
     const f32  y   = r.center().y - (cap.x + cap.y) * 0.5f;
-    text({x, y}, c, s, font, style);
+    text({x, y}, c, s, font, style, letter_spacing);
 }
 
 } // namespace strata

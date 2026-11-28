@@ -1113,6 +1113,120 @@ void test_layout_and_window_qol()
     CHECK(near_eq(nested_w, parent_before + 50.0f, 0.5f));
 }
 
+void test_child_clip_and_saved_padding()
+{
+    std::fprintf(stderr, "[child clip inset and begin/end saved padding]\n");
+    harness h;
+
+    // frameless child clips to its exact bounds; framed child insets by border_width
+    rect frameless_r{}, framed_r{};
+    h.frames([&] {
+        h.ui.push_var(style_var::padding, 0.0f);
+        const bool open = h.ui.begin_window("clip_test", {20, 20}, {320, 220}, plain_window);
+        h.ui.pop_var();
+        if (open) {
+            if (auto c = h.ui.child("bare", {120.0f, 80.0f}, child_flags::no_padding)) {
+                const item_result it = h.ui.custom_item("b0", {120.0f, 40.0f});
+                // extend past the child so draw_list::merge_commands keeps the child's clip command
+                h.ui.draw().rect_filled(rect::from_size(it.bounds.min, {140.0f, 90.0f}), {255, 0, 0, 255});
+            }
+            frameless_r = h.ui.item_rect();
+            if (auto c = h.ui.child("boxed", {120.0f, 80.0f}, child_flags::frame | child_flags::no_padding)) {
+                const item_result it = h.ui.custom_item("b1", {120.0f, 40.0f});
+                h.ui.draw().rect_filled(rect::from_size(it.bounds.min, {140.0f, 90.0f}), {0, 255, 0, 255});
+            }
+            framed_r = h.ui.item_rect();
+        }
+        h.ui.end_window();
+    }, 2);
+
+    bool saw_frameless_clip = false;
+    bool saw_framed_clip    = false;
+    const f32 bw = h.ui.theme().border_width;
+    for (const draw_cmd& c : h.ui.render_data().commands) {
+        if (near_eq(c.clip.min.x, frameless_r.min.x, 0.1f) && near_eq(c.clip.min.y, frameless_r.min.y, 0.1f) &&
+            near_eq(c.clip.max.x, frameless_r.max.x, 0.1f) && near_eq(c.clip.max.y, frameless_r.max.y, 0.1f)) {
+            saw_frameless_clip = true;
+        }
+        if (near_eq(c.clip.min.x, framed_r.min.x + bw, 0.1f) && near_eq(c.clip.min.y, framed_r.min.y + bw, 0.1f) &&
+            near_eq(c.clip.max.x, framed_r.max.x - bw, 0.1f) && near_eq(c.clip.max.y, framed_r.max.y - bw, 0.1f)) {
+            saw_framed_clip = true;
+        }
+    }
+    CHECK(saw_frameless_clip);
+    CHECK(saw_framed_clip);
+
+    // popping style_var::padding right after begin_window must not cause phantom overflow or wrong window_rect
+    f32 fixed_avail_w = 0.0f;
+    h.frames([&] {
+        h.ui.push_var(style_var::padding, 0.0f);
+        const bool open_fixed = h.ui.begin_window("zero_pad_fixed", {20, 20}, {300, 120}, plain_window);
+        h.ui.pop_var();
+        if (open_fixed) {
+            fixed_avail_w = h.ui.content_width();
+            (void)h.ui.custom_item("fill", {300.0f, 120.0f});
+        }
+        h.ui.end_window();
+
+        h.ui.push_var(style_var::padding, 0.0f);
+        const bool open_auto = h.ui.begin_window("zero_pad_auto", {350, 20}, {240, 0}, plain_window);
+        h.ui.pop_var();
+        if (open_auto) {
+            (void)h.ui.custom_item("body", {240.0f, 64.0f});
+        }
+        h.ui.end_window();
+    }, 4);
+    CHECK(near_eq(fixed_avail_w, 300.0f, 0.1f));
+    CHECK(near_eq(h.ui.window_rect("zero_pad_auto").height(), 64.0f, 0.5f));
+
+    // auto-height window that stops being display-capped clears overflow and regains full content width
+    int rows = 60;
+    f32 tall_w = 0.0f;
+    const auto build_cap = [&] {
+        if (auto w = h.ui.window("cap_reset", {20, 20}, {260, 0}, plain_window)) {
+            tall_w = h.ui.content_width();
+            for (int i = 0; i < rows; ++i) {
+                (void)h.ui.custom_item("r" + std::to_string(i), {100.0f, 20.0f});
+            }
+        }
+    };
+    h.frames(build_cap, 4);
+    const f32 capped_w = tall_w;
+    rows = 2;
+    h.frames(build_cap, 4);
+    CHECK(tall_w > capped_w + 5.0f);
+
+    // popping style_var::padding right after begin_popup keeps begin_popup's padding for measurement
+    harness p;
+    bool open_req = true;
+    rect pop_item{};
+    const auto build_pop = [&] {
+        if (auto w = p.ui.window("host", {20, 20}, {300, 120}, plain_window)) {
+            if (open_req) {
+                p.ui.open_popup("p_pad", {60.0f, 60.0f});
+                open_req = false;
+            }
+            p.ui.push_var(style_var::padding, 4.0f);
+            const bool open = p.ui.begin_popup("p_pad", 160.0f);
+            p.ui.pop_var();
+            if (open) {
+                pop_item = p.ui.custom_item("row", {100.0f, 32.0f}).bounds;
+                p.ui.end_popup();
+            }
+        }
+    };
+    p.frames(build_pop, 4);
+    // panel height should be 32 + 2*4 = 40, not 32 + 2*12 = 56
+    bool saw_40px_panel = false;
+    for (const shape_record& s : p.ui.render_data().shapes) {
+        if (near_eq(s.half_size.x * 2.0f, 160.0f, 0.5f) && near_eq(s.half_size.y * 2.0f, 40.0f, 0.5f)) {
+            saw_40px_panel = true;
+        }
+    }
+    CHECK(pop_item.height() > 30.0f);
+    CHECK(saw_40px_panel);
+}
+
 } // namespace
 
 void run_windows_tests()
@@ -1131,4 +1245,5 @@ void run_windows_tests()
     test_layers_and_passive_windows();
     test_click_through_windows();
     test_layout_and_window_qol();
+    test_child_clip_and_saved_padding();
 }

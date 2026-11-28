@@ -198,6 +198,7 @@ struct context::impl {
         u32                   run_owner{};
         u32                   child_base{};
         u32                   row_base{};
+        u32                   grid_base{};
         u32                   indent_base{};
         u32                   gutter_base{};
         internal::table_frame table{};
@@ -210,8 +211,27 @@ struct context::impl {
     u32 nest_overflow_{}; // nested begins past max_window_nesting, each ignored along with its end_window
     u32 child_base_{};    // child regions below this belong to a suspended parent window
     u32 row_base_{};      // flex rows below this belong to a suspended parent window
+    u32 grid_base_{};     // grid containers below this belong to a suspended parent window
     u32 indent_base_{};   // indent levels below this belong to a suspended parent window
     u32 gutter_base_{};   // right-gutter levels below this belong to a suspended parent window
+
+    struct grid_frame {
+        internal::layout_state saved{};
+        f32                    origin_x{};
+        f32                    top{};
+        f32                    avail_w{};
+        f32                    col_w{};
+        f32                    gap_x{};
+        f32                    gap_y{};
+        f32                    row_top{};
+        f32                    row_bottom{};
+        f32                    max_right{};
+        u32                    cols{};
+        u32                    col_index{};
+    };
+    static constexpr u32 max_grid_depth = 4;
+    std::array<grid_frame, max_grid_depth> grid_stack_{};
+    u32                                    grid_depth_{};
 
     struct row_frame {
         internal::layout_state                  saved{};

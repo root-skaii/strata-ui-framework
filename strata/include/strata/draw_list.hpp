@@ -281,9 +281,10 @@ public:
     // area between a polyline and y = base_y (logical), shaded `top_col` to `base_col`: area charts.
     // x must not decrease.
     void area_fill(std::span<const vec2> top, f32 base_y, color top_col, color base_col);
-    void text(vec2 pos, color c, std::string_view s, font_id font = 0, text_flags style = text_flags::none);
+    // `letter_spacing` adds logical pixels between consecutive glyphs on a line
+    void text(vec2 pos, color c, std::string_view s, font_id font = 0, text_flags style = text_flags::none, f32 letter_spacing = 0.0f);
     // optically centers single-line text inside `r` using the font's capital ink bounds
-    void text_centered(const rect& r, color c, std::string_view s, font_id font = 0, text_flags style = text_flags::none);
+    void text_centered(const rect& r, color c, std::string_view s, font_id font = 0, text_flags style = text_flags::none, f32 letter_spacing = 0.0f);
 
     // antialiased polyline, mitred joins, butt ends. `thickness` is logical.
     void polyline(std::span<const vec2> points, color c, f32 thickness = 1.0f, bool closed = false);

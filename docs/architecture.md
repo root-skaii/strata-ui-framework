@@ -25,18 +25,23 @@ Back to [README](../README.md).
 
 ```cpp
 auto item = ui.custom_item("meter", {0, 46});
-float glow = ui.animate("meter", item.hovered ? 1.0f : 0.0f);
+float glow = ui.animate_spring("meter", item.hovered ? 1.0f : 0.0f, strata::spring_params::snappy());
+strata::rect pill = ui.animate_rect("pill", target_rect, strata::spring_params::bouncy()); // 4-DOF FLIP transition
 
 auto& dl = ui.draw();
-dl.rect_gradient_angle(item.bounds, col_a, col_b, 45.0f, 10.0f);
-dl.polyline(points, col, 2.0f, false);
-dl.bezier_cubic(p0, p1, p2, p3, col, 3.0f);
-dl.arc(center, radius, a0, a1, col, 6.0f);
-dl.backdrop(rect, 18.0f, tint, strata::radii(10.0f)); // frosted glass panel
+strata::shape_style st;
+st.radius          = strata::radii(14.0f, strata::corners::tl | strata::corners::br | strata::corners::bl); // sharp TR
+st.corner_style    = strata::corners_all(strata::corner_kind::chamfer); // round, chamfer, squircle, scoop per corner
+st.border          = col_b;
+st.border_edges    = strata::border_sides::left; // selective border sides
+st.border_dash     = 8.0f;                       // dashed stroke
+st.gaussian_shadow = true;                       // analytical erf shadow (or st.inset_shadow = true for inner glow)
+dl.shape(item.bounds, st);
+dl.backdrop(rect, 18.0f, tint, strata::radii(12.0f), {}, strata::corners_all(strata::corner_kind::squircle), true); // refractive glass
 ```
 
-- `window_flags::acrylic` / `child_flags::acrylic` frost the scene behind translucent panels (works automatically on D3D11/OpenGL/software, and via `d3d12_target` / `vulkan_target::image` on D3D12/Vulkan).
-- Scoped overrides (`ui.style_overrides({...})`) or `push_color` / `push_var` tweak colors and metrics for a subtree.
+- `window_flags::acrylic` / `child_flags::acrylic` frost the scene behind translucent panels (works automatically on D3D11/OpenGL/software, and via `d3d12_target` / `vulkan_target::image` on D3D12/Vulkan); `style::glass_refract` enables bevel edge refraction and Fresnel rim lighting.
+- Scoped overrides (`ui.style_overrides({...})`, `ui.with_corners(corner_kind::chamfer, corners::tl | corners::br)`) or `push_color` / `push_var` tweak colors, corners, and metrics for a subtree.
 
 ## DPI, SDF fonts, Unicode & SVG icons
 
@@ -59,8 +64,8 @@ auto ui = strata::context::create(cfg).value();
 ## Themes & live hot-reload
 
 ```cpp
-ui.theme() = strata::themes::nord(); // 12 built-in: midnight, light, ocean, rose, dracula, nord,
-                                     // solarized_dark, solarized_light, high_contrast, forest, amber, glass
+ui.theme() = strata::themes::prism(); // 15 built-in incl. obsidian, light, nord, dracula, tactical, prism, glass
+ui.theme() = strata::themes::generate({.accent_hue = 215.0f, .dark = true, .corner_shape = strata::corner_kind::squircle});
 strata::themes::save_file("my.theme", ui.theme(), "custom");
 
 // Hot-reload theme file changes in the frame loop (polling mtime, zero background threads)
@@ -68,7 +73,8 @@ strata::themes::theme_watcher watcher{"my.theme", 0.25f};
 if (watcher.poll(ui.theme(), dt)) { ui.invalidate(); }
 ```
 
-- Theme files use `key = value` text with `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` colors and optional `base = <name>`.
+- Perceptual OKLCH / Oklab color utilities (`themes::to_oklch`, `from_oklch`, `lerp_oklab`, `apca_contrast`, `ensure_apca_contrast`) keep generated palettes readable in both dark and light polarities.
+- Theme files use `key = value` text with `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` colors, corner shape/mask settings, and optional `base = <name>`.
 
 ## Key bindings, command palette & config
 
@@ -105,6 +111,7 @@ if (!ui.can_idle()) {
 
 ## Accessibility & footprint
 
-- **System appearance & motion:** `themes::for_appearance(dark, high_contrast, accent, reduced_motion)` adapts to OS dark/light mode, high-contrast mode, accent color, and `style::reduce_motion` (disables hover, toggle, scroll, and dock animations). `themes::check_contrast(theme)` flags pairs below WCAG 4.5:1 / 3:1.
+- **System appearance & motion:** `themes::for_appearance(dark, high_contrast, accent, reduced_motion)` adapts to OS dark/light mode, high-contrast mode, accent color, and `style::reduce_motion` (disables hover, toggle, spring, skeleton, scroll, and dock animations). `themes::check_contrast(theme)` and `themes::apca_contrast(fg, bg)` validate contrast.
+- **Semantic UI tree & UX auditing:** Opt-in `ui.set_semantics_enabled(true)` records widget roles, labels, bounds, and states for accessibility/automation (`semantic_tree()`, `find_semantic()`, `queue_semantic_action()`), plus `ui.audit_ui()` / `ui.semantic_json()` (`strata_sandbox --audit FILE`) to flag overlapping controls, degenerate bounds, and low contrast.
 - **Keyboard focus:** `Tab` / `Shift+Tab` cycles interactive widgets in the focused window (`Space` / `Enter` activates, `Esc` clears).
 - **Binary size:** statically linking a full UI probe adds ~580 KiB in release (~35–50 KiB per GPU backend). Typical UIs use well under 1 MiB committed memory and ~0.1 ms CPU per frame.

@@ -213,6 +213,11 @@ fn shade_shape(s : Shape, pixel : vec2<f32>) -> vec4<f32> {
     }
 
     var res = vec4<f32>(fill.rgb * fill.a, fill.a) * fill_cov;
+    if (s.fill_top != s.fill_bottom && fill_cov > 0.0) {
+        let ign    = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+        let dither = (ign - 0.5) * (1.0 / 255.0) * fill_cov;
+        res = vec4<f32>(clamp(res.rgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(res.a)), res.a);
+    }
     let sh = unpack_color(s.shadow_color);
     let inset = (flags & 65536u) != 0u;
     if (inset && sh.a > 0.0 && s.shadow_blur > 0.0 && fill_cov > 0.0) {

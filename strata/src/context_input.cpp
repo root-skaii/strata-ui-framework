@@ -104,9 +104,10 @@ bool internal::input_core(context& ui, std::string_view label, std::string_view 
     // clear button (x while the field has text), tested before the field so it takes the press
     const bool has_text  = m.focus_id_ == key ? !m.edit_.edit_buf_.empty() : !current.empty();
     const bool clear_btn = has_flag(flags, input_flags::clear_button) && !readonly && has_text;
-    const f32  clear_w   = clear_btn ? 22.0f : 0.0f;
-    const rect clear_r   = {{box.max.x - reveal_w - clear_w - 2.0f, box.min.y + 2.0f},
-                            {box.max.x - reveal_w - 3.0f, box.max.y - 2.0f}};
+    const f32  clear_sz  = std::max(box.height() - 2.0f, 1.0f);
+    const f32  clear_w   = clear_btn ? clear_sz : 0.0f;
+    const f32  clear_x1  = box.max.x - (reveal_btn ? reveal_w + 3.0f : 1.0f);
+    const rect clear_r   = {{clear_x1 - clear_sz, box.min.y + 1.0f}, {clear_x1, box.max.y - 1.0f}};
     bool       clear_hot = false;
     bool       cleared   = false;
     if (clear_btn) {
@@ -121,7 +122,10 @@ bool internal::input_core(context& ui, std::string_view label, std::string_view 
 
     const f32  pad_x  = m.style_.frame_padding.x;
     const rect inner  = {{box.min.x + pad_x, box.min.y}, {box.max.x - pad_x - reveal_w - clear_w, box.max.y}};
-    const f32  text_y = box.min.y + (box.height() - lh) * 0.5f;
+    const vec2 cap    = m.font_.cap_bounds(fnt);
+    const f32  text_y = (m.edit_.edit_spans_.empty() && cap.y > cap.x)
+                            ? box.center().y - (cap.x + cap.y) * 0.5f
+                            : box.min.y + (box.height() - lh) * 0.5f;
 
     // what is shown: the live edit buffer while focused, the caller's text otherwise
     bool focused = m.focus_id_ == key;
@@ -366,10 +370,12 @@ bool internal::input_core(context& ui, std::string_view label, std::string_view 
 
     if (clear_btn) { // a small x
         if (clear_hot) {
+            const f32 hr = std::max(m.style_.rounding * 0.8f - 1.0f, 0.0f);
             shape_style hot;
-            hot.radius      = radii(m.style_.rounding * 0.6f);
-            hot.fill_top    = m.style_.widget_hover.scaled_alpha(0.8f);
-            hot.fill_bottom = hot.fill_top;
+            hot.radius       = reveal_btn ? radii(hr) : radii(0.0f, hr, hr, 0.0f);
+            hot.corner_style = m.style_.corner_styles();
+            hot.fill_top     = m.style_.widget_hover.scaled_alpha(0.8f);
+            hot.fill_bottom  = hot.fill_top;
             m.dl_.shape(clear_r, hot);
         }
         const vec2  c   = clear_r.center();

@@ -216,10 +216,16 @@ public:
     [[nodiscard]] f32 advance(font_id f, char32_t cp) const noexcept { return find(f, cp).advance * inv_scale_; }
     [[nodiscard]] std::size_t kerning_pair_count(font_id f = 0) const noexcept { return fonts_[f].kern.size(); }
 
-    // widest line and total height (logical); _px is physical
-    [[nodiscard]] vec2 measure_px(font_id f, std::string_view text) const noexcept;
-    [[nodiscard]] vec2 measure(font_id f, std::string_view text) const noexcept { return measure_px(f, text) * inv_scale_; }
-    [[nodiscard]] vec2 measure(std::string_view text) const noexcept { return measure(0, text); }
+    // widest line and total height (logical); _px is physical. `letter_spacing` adds logical pixels between consecutive glyphs on a line
+    [[nodiscard]] vec2 measure_px(font_id f, std::string_view text, f32 letter_spacing = 0.0f) const noexcept;
+    [[nodiscard]] vec2 measure(font_id f, std::string_view text, f32 letter_spacing = 0.0f) const noexcept
+    {
+        return measure_px(f, text, letter_spacing) * inv_scale_;
+    }
+    [[nodiscard]] vec2 measure(std::string_view text, f32 letter_spacing = 0.0f) const noexcept
+    {
+        return measure(0, text, letter_spacing);
+    }
 
     [[nodiscard]] f32 line_height_px(font_id f = 0) const noexcept { return fonts_[f].line_height; }
     [[nodiscard]] f32 line_height(font_id f = 0) const noexcept { return fonts_[f].line_height * inv_scale_; }

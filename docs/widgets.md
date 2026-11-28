@@ -167,14 +167,30 @@ if (auto child = ui.child("page")) {
 ```cpp
 // Multi-column fixed / weighted row
 if (auto r = ui.row({strata::col_fixed(90.0f), strata::col_weight(1.0f), strata::col_fixed(70.0f)})) {
-    ui.button("Left");  ui.row_next();  ui.input_text("##q", query);  ui.row_next();  ui.button("Go");
+    ui.button("Left");  ui.row_next();  ui.input_text("##q", query);  ui.row_next();  ui.button("Go", strata::button_variant::primary);
 }
+
+// Responsive auto-fit grid inside any window or card (reflows column count from available width)
+if (auto g = ui.grid_auto(220.0f, 12.0f)) {
+    for (int i = 0; i < 6; ++i) {
+        if (i > 0) { ui.grid_next(); }
+        if (auto c = ui.card("Tile")) { ui.skeleton({0.0f, 16.0f}); }
+    }
+}
+
+// Standalone zero-heap two-pass Flexbox / Grid solver for full-viewport layouts
+strata::layout_solver ls;
+ls.begin(viewport_rect, {.axis = strata::layout_axis::grid, .pad = 20.0f, .gap = 16.0f, .grid_min_col = 280.0f});
+auto c0 = ls.add(0); auto c1 = ls.add(0);
+ls.solve();
 
 // Auto-wrapping horizontal flow container (toolbars, tag clouds, card grids)
 ui.begin_flex({.gap_x = 6.0f, .gap_y = 6.0f});
 for (auto& tag : tags) { ui.chip(tag.name, {.selected = &tag.active}); }
 ui.end_flex();
 ```
+
+- **Button variants & surface FX:** `ui.button(label, button_variant::primary | subtle | outline | danger | glass)` picks contrast-safe foreground labels automatically; `ui.skeleton(size)` renders an animated shimmer loader; `ui.surface_spotlight(rect)` adds a pointer-following radial glow clipped to any panel.
 
 ## Creative & inspector widgets
 

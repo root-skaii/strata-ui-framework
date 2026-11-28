@@ -142,6 +142,14 @@ struct vec4 {
     }
 
     vec4       out{fill.r * fill.a * fill_cov, fill.g * fill.a * fill_cov, fill.b * fill.a * fill_cov, fill.a * fill_cov};
+    if (s.fill_top != s.fill_bottom && fill_cov > 0.0f) {
+        const auto frac = [](f32 x) noexcept { return x - std::floor(x); };
+        const f32 ign    = frac(52.9829189f * frac(pixel.x * 0.06711056f + pixel.y * 0.00583715f));
+        const f32 dither = (ign - 0.5f) * inv255 * fill_cov;
+        out.r = std::clamp(out.r + dither, 0.0f, out.a);
+        out.g = std::clamp(out.g + dither, 0.0f, out.a);
+        out.b = std::clamp(out.b + dither, 0.0f, out.a);
+    }
     const vec4 sh    = unpack(s.shadow);
     const bool inset = (flags & 65536u) != 0u;
     if (inset && sh.a > 0.0f && s.shadow_blur > 0.0f && fill_cov > 0.0f) {

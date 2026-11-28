@@ -40,6 +40,7 @@ struct window_state {
     bool docked_now{};  // drawn as a docked window this frame
     f32  ghost{};       // 0..1: see-through while carried over a dock target
     f32  title_h{};
+    f32  pad{};
     u64  last_frame{};
     id   dock_owner{};     // in a floating dock: that dock's window (they stack together)
     bool passive{};        // window_flags::no_inputs

@@ -306,18 +306,8 @@ void showcase_app::draw_topbar(context& ui, const rect& r, f32 fps, f32 ui_ms)
         static constexpr std::array<std::string_view, 5> k_tabs = {"Home", "Layouts", "Surfaces", "Controls", "Themes"};
         for (int i = 0; i < static_cast<int>(k_tabs.size()); ++i) {
             if (i > 0) { ui.same_line(); }
-            const bool active = static_cast<int>(page_) == i;
-            if (active) {
-                const auto act = ui.style_overrides({
-                    override_color(style_color::widget_bg, st.accent),
-                    override_color(style_color::widget_hover, st.accent_hover),
-                    override_color(style_color::widget_border, st.accent),
-                    override_color(style_color::text, on_accent_text(st.accent)),
-                });
-                if (ui.button(k_tabs[static_cast<std::size_t>(i)])) { page_ = static_cast<page_id>(i); }
-            } else {
-                if (ui.button(k_tabs[static_cast<std::size_t>(i)])) { page_ = static_cast<page_id>(i); }
-            }
+            const auto variant = static_cast<int>(page_) == i ? button_variant::primary : button_variant::standard;
+            if (ui.button(k_tabs[static_cast<std::size_t>(i)], variant)) { page_ = static_cast<page_id>(i); }
         }
 
         const std::string stats_lbl = cfg_.deterministic
@@ -351,6 +341,7 @@ void showcase_app::draw_home(context& ui, const rect& r, f32 fps, f32 ui_ms)
     layout_.solve();
 
     if (auto p = panel(ui, "##home_hero", layout_.bounds(hero_n), false)) {
+        ui.surface_spotlight(layout_.bounds(hero_n));
         if (cfg_.font_heading != 0) {
             auto hf = ui.with_font(cfg_.font_heading);
             ui.text("Welcome to strata");
@@ -362,24 +353,17 @@ void showcase_app::draw_home(context& ui, const rect& r, f32 fps, f32 ui_ms)
             "Zero-heap immediate-mode C++23 UI with analytic per-corner SDF shapes, adaptive themes, "
             "two-pass Flexbox/Grid layout, analytical springs, and a built-in semantic UX tree.");
         ui.spacing();
-        {
-            const auto primary = ui.style_overrides({
-                override_color(style_color::widget_bg, st.accent),
-                override_color(style_color::widget_hover, st.accent_hover),
-                override_color(style_color::widget_border, st.accent),
-                override_color(style_color::text, on_accent_text(st.accent)),
-            });
-            if (ui.button("Explore Layouts ->")) { page_ = page_id::layouts; }
-        }
+        if (ui.button("Explore Layouts ->", button_variant::primary)) { page_ = page_id::layouts; }
         ui.same_line();
-        if (ui.button("Surface Studio"))  { page_ = page_id::surfaces; }
+        if (ui.button("Surface Studio", button_variant::outline))     { page_ = page_id::surfaces; }
         ui.same_line();
-        if (ui.button("Try Controls"))    { page_ = page_id::controls; }
+        if (ui.button("Try Controls", button_variant::glass))         { page_ = page_id::controls; }
         ui.same_line();
-        if (ui.button("Theme Lab"))       { page_ = page_id::themes; }
+        if (ui.button("Theme Lab", button_variant::subtle))           { page_ = page_id::themes; }
     }
 
     if (auto p = panel(ui, "Zero-Heap Core", layout_.bounds(card0_n))) {
+        ui.surface_spotlight(layout_.bounds(card0_n));
         const auto s = ui.stats();
         ui.text_wrapped_colored(st.text_dim, "Steady frames allocate 0 bytes and sleep cleanly via can_idle().");
         ui.spacing();
@@ -866,12 +850,13 @@ void showcase_app::draw_controls(context& ui, const rect& r)
     layout_.solve();
 
     if (auto p = panel(ui, "Inputs & Choices", layout_.bounds(c0))) {
-        if (ui.button("Primary Action")) { ui.toast("Action", "Button triggered.", toast_kind::info); }
-        ui.same_line();
-        {
-            auto g = ui.with_corners(corner_kind::chamfer, corners::tl | corners::br, 8.0f);
-            ui.button("Chamfered");
-        }
+        ui.begin_flex({.gap_x = 6.0f, .gap_y = 6.0f});
+        if (ui.button("Primary", button_variant::primary)) { ui.toast("Action", "Primary triggered.", toast_kind::info); }
+        ui.button("Outline", button_variant::outline);
+        ui.button("Glass", button_variant::glass);
+        ui.button("Subtle", button_variant::subtle);
+        ui.button("Danger", button_variant::danger);
+        ui.end_flex();
         ui.spacing();
         ui.toggle("Hardware Acceleration", ctrl_toggle_);
         ui.checkbox("Enable Diagnostics", ctrl_check_);
@@ -883,8 +868,9 @@ void showcase_app::draw_controls(context& ui, const rect& r)
         ui.input_text("Project Name", ctrl_text_, "Type a name...");
         ui.combo("Render Backend", ctrl_combo_, {"Direct3D 12", "Vulkan", "WebGPU", "Metal", "Software"});
         ui.spacing();
-        ui.text_dim("Progress");
+        ui.text_dim("Progress & Skeleton");
         ui.progress_bar(ctrl_slider_);
+        ui.skeleton({0.0f, 14.0f});
     }
 
     if (auto p = panel(ui, "Numbers, Color & Tags", layout_.bounds(c1))) {

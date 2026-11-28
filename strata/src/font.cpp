@@ -1292,13 +1292,14 @@ bool font_atlas::has_glyph(font_id f, char32_t cp) const noexcept
     return false;
 }
 
-vec2 font_atlas::measure_px(font_id f, std::string_view text) const noexcept
+vec2 font_atlas::measure_px(font_id f, std::string_view text, f32 letter_spacing) const noexcept
 {
     std::string visual; // rtl text is measured as drawn (joined forms differ in width)
     if (has_rtl_text(text)) {
         visual = to_visual(text, this, f);
         text   = visual;
     }
+    const f32 track_px = letter_spacing * scale_;
     f32 line_w = 0;
     f32 max_w  = 0;
     f32 lines  = 1;
@@ -1312,7 +1313,7 @@ vec2 font_atlas::measure_px(font_id f, std::string_view text) const noexcept
             prev   = 0;
             continue;
         }
-        line_w += find(f, cp).advance + (prev != 0 ? kerning_px(f, prev, cp) : 0.0f);
+        line_w += find(f, cp).advance + (prev != 0 ? kerning_px(f, prev, cp) + track_px : 0.0f);
         prev    = cp;
     }
     return {std::max(max_w, line_w), lines * fonts_[f].line_height};

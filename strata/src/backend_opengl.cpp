@@ -506,6 +506,11 @@ vec4 shade_shape(shape s, vec2 pixel)
     }
 
     vec4 result = vec4(fill.rgb * fill.a, fill.a) * fill_cov;
+    if (s.fill_top != s.fill_bottom && fill_cov > 0.0) {
+        float ign    = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+        float dither = (ign - 0.5) * (1.0 / 255.0) * fill_cov;
+        result.rgb   = clamp(result.rgb + dither, vec3(0.0), vec3(result.a));
+    }
 
     vec4 sh    = unpack_color(s.shadow_color);
     bool inset = (flags & 65536u) != 0u;

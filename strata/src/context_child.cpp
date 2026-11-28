@@ -52,14 +52,18 @@ bool context::begin_child(std::string_view id_label, vec2 size, child_flags flag
         if (m_->layout_.same_line && !m_->layout_.first) {
             w = m_->layout_.origin.x + m_->layout_.width - (m_->layout_.cursor_x + m_->style_.item_spacing);
         }
+        w = std::max(w, 24.0f);
+    } else {
+        w = std::max(w, 1.0f);
     }
     m_->layout_.next_width = 0.0f;
     f32 h = size.y;
     if (h <= 0.0f) {
         h = m_->layout_.bound_bottom > 0.0f ? m_->layout_.bound_bottom - layout_next_y(*this) : 240.0f;
+        h = std::max(h, 24.0f);
+    } else {
+        h = std::max(h, 1.0f);
     }
-    w = std::max(w, 24.0f);
-    h = std::max(h, 24.0f);
 
     const rect r = layout_place(*this, {w, h});
 
@@ -95,7 +99,8 @@ bool context::begin_child(std::string_view id_label, vec2 size, child_flags flag
         st->scroll_x = std::clamp(st->scroll_x, 0.0f, std::max(0.0f, st->content_w - inner.width()));
     }
 
-    m_->dl_.push_clip({{r.min.x + 1.0f, r.min.y + 1.0f}, {r.max.x - 1.0f, r.max.y - 1.0f}});
+    const f32 clip_inset = has_flag(flags, child_flags::frame) ? std::max(m_->style_.border_width, 0.0f) : 0.0f;
+    m_->dl_.push_clip({{r.min.x + clip_inset, r.min.y + clip_inset}, {r.max.x - clip_inset, r.max.y - clip_inset}});
 
     m_->children_cards_.child_stack_[m_->children_cards_.child_depth_++] = {st, r, inner, m_->layout_, flags};
     push_id(id_label);

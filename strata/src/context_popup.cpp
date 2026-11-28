@@ -145,7 +145,7 @@ bool context::begin_popup(std::string_view label, f32 width)
 void context::end_popup()
 {
     pop_id();
-    const f32 pad       = m_->style_.padding;
+    const f32 pad       = m_->popup_.popup_depth_ > 0 ? m_->popup_.popup_frame_top().pad : m_->style_.padding;
     const f32 content_h = m_->layout_.first ? 0.0f : m_->layout_.bottom - m_->layout_.origin.y;
     const u32 level     = m_->popup_.popup_drawing();
     if (level < m_->popup_.popup_count_) { // (still open: close_popup() from inside empties the level)
@@ -338,11 +338,14 @@ bool internal::begin_popup_at(context& ui, id key, const rect& anchor, vec2 size
     body.gaussian_shadow = m.style_.gaussian_shadow;
     popup_panel(ui, list, body);
 
-    m.dl_.push_clip({{list.min.x + 1.0f, list.min.y + 1.0f}, {list.max.x - 1.0f, list.max.y - 1.0f}});
+    const f32 clip_inset = std::max(m.style_.border_width, 0.0f);
+    m.dl_.push_clip({{list.min.x + clip_inset, list.min.y + clip_inset}, {list.max.x - clip_inset, list.max.y - clip_inset}});
 
+    const f32 pad = m.style_.padding;
+    m.popup_.popup_frame_top().pad = pad;
     m.layout_        = {};
-    m.layout_.origin = {list.min.x + m.style_.padding, list.min.y + m.style_.padding};
-    m.layout_.width  = size.x - 2.0f * m.style_.padding;
+    m.layout_.origin = {list.min.x + pad, list.min.y + pad};
+    m.layout_.width  = size.x - 2.0f * pad;
     return true;
 }
 
@@ -486,7 +489,8 @@ bool context::begin_tooltip(f32 width)
     body.shadow_offset   = {0.0f, 3.0f};
     body.gaussian_shadow = m_->style_.gaussian_shadow;
     popup_panel(*this, panel, body);
-    m_->dl_.push_clip({{panel.min.x + 1.0f, panel.min.y + 1.0f}, {panel.max.x - 1.0f, panel.max.y - 1.0f}});
+    const f32 clip_inset = std::max(m_->style_.border_width, 0.0f);
+    m_->dl_.push_clip({{panel.min.x + clip_inset, panel.min.y + clip_inset}, {panel.max.x - clip_inset, panel.max.y - clip_inset}});
 
     m_->layout_        = {};
     m_->layout_.origin = {panel.min.x + padx, panel.min.y + pady};

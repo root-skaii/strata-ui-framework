@@ -248,6 +248,13 @@ float4 shade_shape(shape s, float2 pixel)
     }
 
     float4 result = float4(fill.rgb * fill.a, fill.a) * fill_cov;
+    if (s.fill_top != s.fill_bottom && fill_cov > 0.0f)
+    {
+        // screen-space IGN dither (+/-0.5 LSB) eliminates 8-bit banding on shallow dark gradients
+        float ign    = frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+        float dither = (ign - 0.5f) * (1.0f / 255.0f) * fill_cov;
+        result.rgb   = clamp(result.rgb + dither, 0.0f, result.a);
+    }
 
     float4 sh    = unpack_color(s.shadow_color);
     bool   inset = (flags & 65536u) != 0u;

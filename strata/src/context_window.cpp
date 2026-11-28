@@ -100,10 +100,11 @@ rect context::window_rect(std::string_view title) const noexcept
     if (w == nullptr) {
         return {};
     }
+    const f32 pad    = w->last_frame != 0 ? w->pad : m_->style_.padding;
     const f32 height = w->collapsed ? w->title_h
                      : w->height > 0.0f ? w->height
                      : w->capped_h > 0.0f ? w->capped_h
-                                          : w->title_h + 2.0f * m_->style_.padding + w->content_h;
+                                          : w->title_h + 2.0f * pad + w->content_h;
     return rect::from_size(w->pos, {w->width, height});
 }
 
@@ -192,10 +193,11 @@ bool context::begin_window(std::string_view title, vec2 initial_pos, vec2 size, 
         }
         impl::window_nest& n = m_->nest_[m_->nest_depth_++];
         n = {m_->cur_, m_->cur_window_, m_->cur_flags_, m_->cur_frame_, m_->layout_, m_->window_faded_, m_->run_owner_,
-             m_->child_base_, m_->row_base_, m_->indent_base_, m_->gutter_base_, m_->tree_table_.table_, m_->win_.cur_z_, false};
+             m_->child_base_, m_->row_base_, m_->grid_base_, m_->indent_base_, m_->gutter_base_, m_->tree_table_.table_, m_->win_.cur_z_, false};
         m_->tree_table_.table_ = {};
         m_->child_base_        = m_->children_cards_.child_depth_;
         m_->row_base_          = m_->row_depth_;
+        m_->grid_base_         = m_->grid_depth_;
         m_->indent_base_       = m_->indent_depth_;
         m_->gutter_base_       = m_->gutter_depth_;
         m_->window_faded_      = false;
@@ -341,6 +343,7 @@ bool context::begin_window(std::string_view title, vec2 initial_pos, vec2 size, 
     const f32  hbar   = horiz && st->overflow_x && !st->collapsed ? 10.0f : 0.0f; // last frame's, like the vertical bar
     if (!horiz) { st->overflow_x = false; }
     st->title_h       = title_h;
+    st->pad           = pad;
 
     // collapse arrow + title drag use last frame's geometry (window chrome is excluded from Tab focus cycling)
     m_->nav_.kbd_suppress = true;
@@ -572,7 +575,7 @@ void context::end_window()
         w.content_h = m_->layout_.first ? 0.0f : m_->layout_.bottom - m_->layout_.origin.y;
 
         const f32  title_h = has_title ? m_->font_.line_height(0) + 10.0f : 0.0f;
-        const f32  pad     = w.menubar ? 0.0f : m_->style_.padding;
+        const f32  pad     = w.pad;
         const rect frame   = m_->cur_frame_;
         const f32  view_w  = w.width - 2.0f * pad - (w.overflow ? 10.0f : 0.0f);
         if (has_flag(m_->cur_flags_, window_flags::horizontal) && !w.menubar) {
@@ -622,6 +625,9 @@ void context::end_window()
                 w.scroll = scrollbar(*this, part_id(part::window_scrollbar, m_->cur_window_), track, false, body_h, full_h, w.scroll, w.grab);
                 m_->nav_.kbd_suppress = false;
             }
+        } else {
+            w.overflow = false;
+            w.scroll   = 0.0f;
         }
     }
 
@@ -660,6 +666,7 @@ static void resume_parent_window(context& ui) noexcept
     m.window_faded_      = n.faded;
     m.child_base_        = n.child_base;
     m.row_base_          = n.row_base;
+    m.grid_base_         = n.grid_base;
     m.indent_base_       = n.indent_base;
     m.gutter_base_       = n.gutter_base;
     m.tree_table_.table_ = n.table;

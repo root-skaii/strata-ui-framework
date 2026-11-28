@@ -1425,6 +1425,45 @@ void test_truetype_and_dynamic_glyphs()
     }
 }
 
+void test_letter_spacing()
+{
+    std::fprintf(stderr, "[letter spacing]\n");
+    font_atlas atlas = font_atlas::build(font_config{}, 4096, 1.5f).value();
+
+    // tracking adds (n - 1) * letter_spacing logical px to a single line and resets across newlines
+    const vec2 plain = atlas.measure(0, "ZENITH");
+    const vec2 wide  = atlas.measure(0, "ZENITH", 2.5f);
+    CHECK(near_eq(wide.x, plain.x + 5.0f * 2.5f, 0.05f));
+    CHECK(near_eq(wide.y, plain.y, 0.01f));
+    CHECK(near_eq(atlas.measure(0, "A", 4.0f).x, atlas.measure(0, "A").x, 0.01f));
+    const vec2 ml_plain = atlas.measure(0, "AB\nCDE");
+    const vec2 ml_wide  = atlas.measure(0, "AB\nCDE", 3.0f);
+    CHECK(near_eq(ml_wide.x, std::max(atlas.measure(0, "AB", 3.0f).x, atlas.measure(0, "CDE", 3.0f).x), 0.05f));
+    CHECK(near_eq(ml_wide.y, ml_plain.y, 0.01f));
+
+    // draw_list::text advances subsequent glyphs by letter_spacing * scale
+    draw_list dl0, dl1;
+    dl0.begin({800, 600}, atlas, 1.5f);
+    dl1.begin({800, 600}, atlas, 1.5f);
+    dl0.text({20, 20}, color{255, 255, 255, 255}, "ZENITH", 0, text_flags::none, 0.0f);
+    dl1.text({20, 20}, color{255, 255, 255, 255}, "ZENITH", 0, text_flags::none, 2.0f);
+    const auto v0 = dl0.data().vertices;
+    const auto v1 = dl1.data().vertices;
+    CHECK(v0.size() == 24 && v1.size() == 24);
+    // first glyph unchanged; last (6th) glyph shifted right by 5 * 2.0 * 1.5 physical px
+    CHECK(near_eq(v1[0].pos.x, v0[0].pos.x, 0.05f));
+    CHECK(near_eq(v1[20].pos.x - v0[20].pos.x, 15.0f, 0.05f));
+
+    // text_centered expands symmetrically around the rect center (physical x = logical 200 * 1.5 = 300)
+    draw_list dlc;
+    dlc.begin({800, 600}, atlas, 1.5f);
+    dlc.text_centered({{100, 40}, {300, 80}}, color{255, 255, 255, 255}, "ZENITH", 0, text_flags::none, 2.0f);
+    const auto vc = dlc.data().vertices;
+    CHECK(vc.size() == 24);
+    const f32 mid = 0.5f * (vc.front().pos.x + vc[21].pos.x);
+    CHECK(near_eq(mid, 300.0f, 3.0f));
+}
+
 } // namespace
 
 void run_text_tests()
@@ -1441,4 +1480,5 @@ void run_text_tests()
     test_password_masks_and_code();
     test_clock_and_code_find();
     test_truetype_and_dynamic_glyphs();
+    test_letter_spacing();
 }

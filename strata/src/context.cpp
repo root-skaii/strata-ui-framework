@@ -127,6 +127,11 @@ hstack_scope::~hstack_scope()
     if (open_) { ctx_->end_hstack(); }
 }
 
+grid_scope::~grid_scope()
+{
+    if (open_) { ctx_->end_grid(); }
+}
+
 indent_scope::~indent_scope()
 {
     ctx_->pop_indent();
@@ -405,6 +410,8 @@ void context::begin_frame(const input_state& in)
     m_->child_base_     = 0;
     m_->row_depth_      = 0;
     m_->row_base_       = 0;
+    m_->grid_depth_     = 0;
+    m_->grid_base_      = 0;
     m_->hstack_depth_   = 0;
     m_->last_row_       = {};
     m_->nest_depth_     = 0;
@@ -581,6 +588,7 @@ void context::end_frame()
     unbalanced(m_->gutter_depth_, STRATA_DIAG("pop_right_gutter()"));
     unbalanced(m_->indent_depth_, STRATA_DIAG("pop_indent()"));
     unbalanced(m_->row_depth_, STRATA_DIAG("end_row()"));
+    unbalanced(m_->grid_depth_, STRATA_DIAG("end_grid()"));
     unbalanced(m_->hstack_depth_, STRATA_DIAG("end_hstack()"));
     if (m_->cur_ != nullptr) {
         unbalanced(1, STRATA_DIAG("end_window()"));
@@ -1959,6 +1967,105 @@ void context::end_row() noexcept
     m_->last_item_rect_ = {{f.saved.origin.x, f.top}, {f.saved.origin.x + f.avail_w, std::max(bottom, f.top)}};
 }
 
+bool context::begin_grid(u32 columns, f32 gap_x, f32 gap_y) noexcept
+{
+    if (m_->cur_ == nullptr || columns == 0) {
+        return false;
+    }
+    if (m_->grid_depth_ >= impl::max_grid_depth) {
+        report_limit(*this, STRATA_DIAG("grid nesting (max_grid_depth)"), impl::max_grid_depth);
+        return false;
+    }
+    const f32 gx = gap_x >= 0.0f ? gap_x : m_->style_.item_spacing;
+    const f32 gy = gap_y >= 0.0f ? gap_y : gx;
+    m_->layout_.same_line = false;
+    const f32 avail = m_->layout_.next_width > 0.0f ? m_->layout_.next_width : m_->layout_.width;
+    m_->layout_.next_width = 0.0f;
+
+    const u32 cols  = std::clamp(columns, 1u, 16u);
+    const f32 gaps  = cols > 1 ? gx * static_cast<f32>(cols - 1) : 0.0f;
+    const f32 col_w = std::max((avail - gaps) / static_cast<f32>(cols), 1.0f);
+    const f32 top   = layout_next_y(*this);
+
+    impl::grid_frame& f = m_->grid_stack_[m_->grid_depth_++];
+    f.saved      = m_->layout_;
+    f.origin_x   = m_->layout_.origin.x;
+    f.top        = top;
+    f.avail_w    = avail;
+    f.col_w      = col_w;
+    f.gap_x      = gx;
+    f.gap_y      = gy;
+    f.row_top    = top;
+    f.row_bottom = top;
+    f.max_right  = f.origin_x + avail;
+    f.cols       = cols;
+    f.col_index  = 0;
+
+    m_->layout_              = {};
+    m_->layout_.origin       = {f.origin_x, top};
+    m_->layout_.width        = col_w;
+    m_->layout_.bound_bottom = f.saved.bound_bottom;
+    return true;
+}
+
+bool context::begin_grid_auto(f32 min_col_width, f32 gap_x, f32 gap_y, u32 max_cols) noexcept
+{
+    if (m_->cur_ == nullptr) {
+        return false;
+    }
+    const f32 gx    = gap_x >= 0.0f ? gap_x : m_->style_.item_spacing;
+    const f32 avail = m_->layout_.next_width > 0.0f ? m_->layout_.next_width : m_->layout_.width;
+    const f32 min_w = std::max(min_col_width, 16.0f);
+    const u32 cap   = std::clamp(max_cols, 1u, 16u);
+    const u32 fit   = static_cast<u32>(std::floor((avail + gx) / (min_w + gx)));
+    return begin_grid(std::clamp(fit, 1u, cap), gx, gap_y);
+}
+
+void context::grid_next() noexcept
+{
+    if (m_->grid_depth_ <= m_->grid_base_) {
+        return;
+    }
+    impl::grid_frame& f = m_->grid_stack_[m_->grid_depth_ - 1];
+    if (!m_->layout_.first) {
+        f.row_bottom = std::max(f.row_bottom, m_->layout_.bottom);
+        f.max_right  = std::max(f.max_right, m_->layout_.right);
+    }
+    ++f.col_index;
+    if (f.col_index >= f.cols) {
+        f.col_index  = 0;
+        f.row_top    = f.row_bottom > f.row_top ? f.row_bottom + f.gap_y : f.row_top;
+        f.row_bottom = f.row_top;
+    }
+    m_->layout_              = {};
+    m_->layout_.origin       = {f.origin_x + static_cast<f32>(f.col_index) * (f.col_w + f.gap_x), f.row_top};
+    m_->layout_.width        = f.col_w;
+    m_->layout_.bound_bottom = f.saved.bound_bottom;
+}
+
+void context::end_grid() noexcept
+{
+    if (m_->grid_depth_ <= m_->grid_base_) {
+        return;
+    }
+    const impl::grid_frame f = m_->grid_stack_[--m_->grid_depth_];
+    const f32 bottom = m_->layout_.first ? f.row_bottom : std::max(f.row_bottom, m_->layout_.bottom);
+    const f32 right  = m_->layout_.first ? f.max_right  : std::max(f.max_right, m_->layout_.right);
+    const f32 height = std::max(0.0f, bottom - f.top);
+
+    m_->layout_           = f.saved;
+    m_->layout_.same_line = false;
+    if (height > 0.0f) {
+        (void)layout_place(*this, {std::max({right - f.origin_x, f.avail_w, 0.0f}), height});
+    }
+    m_->last_item_rect_ = {{f.origin_x, f.top}, {f.origin_x + f.avail_w, std::max(bottom, f.top)}};
+}
+
+u32 context::grid_columns() const noexcept
+{
+    return m_->grid_depth_ > m_->grid_base_ ? m_->grid_stack_[m_->grid_depth_ - 1].cols : 0u;
+}
+
 bool context::begin_hstack(std::string_view id_label, const hstack_options& opt) noexcept
 {
     if (m_->cur_ == nullptr) { return false; }
@@ -2319,12 +2426,33 @@ static void note_passive_item(context& ui, id key, const rect& r) noexcept
     if (m.last_item_hovered_) { m.hover_key_cur_ = key; }
 }
 
+// picks crisp white or dark ink for maximum legibility over a solid surface fill
+static color contrast_fg_for(color bg) noexcept
+{
+    const auto lin = [](u8 c) noexcept {
+        const f32 v = static_cast<f32>(c) * (1.0f / 255.0f);
+        return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    const f32 lum = 0.2126f * lin(bg.r) + 0.7152f * lin(bg.g) + 0.0722f * lin(bg.b);
+    return lum > 0.34f ? color{16, 20, 28, 255} : color{255, 255, 255, 255};
+}
+
 bool context::button(std::string_view label)
 {
-    return button(label, {});
+    return button(label, {}, button_variant::standard);
 }
 
 bool context::button(std::string_view label, std::string_view id_extra)
+{
+    return button(label, id_extra, button_variant::standard);
+}
+
+bool context::button(std::string_view label, button_variant variant)
+{
+    return button(label, {}, variant);
+}
+
+bool context::button(std::string_view label, std::string_view id_extra, button_variant variant)
 {
     if (m_->cur_ == nullptr) {
         return false;
@@ -2344,14 +2472,114 @@ bool context::button(std::string_view label, std::string_view id_extra)
     const interaction in = interact(*this, key, r);
     if (m_->sem_.enabled) { m_->sem_.annotate(key, semantic_role::button); }
 
-    const press_anim a = button_anim(*this, key, in);
+    const press_anim a  = button_anim(*this, key, in);
+    const style&     st = m_->style_;
+    shape_style      s;
+    color            fg = st.text;
 
-    const color base = lerp(lerp(m_->style_.widget_bg, m_->style_.widget_hover, a.hover), m_->style_.accent, a.active);
-    shape_style s = widget_shape(*this, base, m_->style_.rounding * 0.8f);
-    s.border = lerp(m_->style_.widget_border, m_->style_.accent_hover, std::max(a.hover * 0.55f, a.active));
+    switch (variant) {
+    case button_variant::standard: {
+        const color base = lerp(lerp(st.widget_bg, st.widget_hover, a.hover), st.accent, a.active);
+        s        = widget_shape(*this, base, st.rounding * 0.8f);
+        s.border = lerp(st.widget_border, st.accent_hover, std::max(a.hover * 0.55f, a.active));
+        break;
+    }
+    case button_variant::primary: {
+        const color base = lerp(lerp(st.accent, st.accent_hover, a.hover), darken(st.accent, 0.16f), a.active);
+        s        = widget_shape(*this, base, st.rounding * 0.8f);
+        s.border = lerp(st.accent_hover, color{255, 255, 255, 160}, a.hover * 0.45f);
+        fg       = contrast_fg_for(base);
+        break;
+    }
+    case button_variant::subtle: {
+        const f32   vis  = std::max(a.hover * 0.72f, a.active);
+        const color base = lerp(st.widget_hover, st.accent, a.active * 0.35f).scaled_alpha(vis);
+        s              = widget_shape(*this, base, st.rounding * 0.8f);
+        s.border       = st.widget_border.scaled_alpha(vis * 0.65f);
+        s.border_width = vis > 0.02f ? st.border_width : 0.0f;
+        fg             = lerp(st.text_dim, st.text, std::max(a.hover, a.active));
+        break;
+    }
+    case button_variant::outline: {
+        const f32   vis  = std::max(a.hover * 0.16f, a.active * 0.28f);
+        const color base = st.accent.scaled_alpha(vis);
+        s              = widget_shape(*this, base, st.rounding * 0.8f);
+        s.border       = lerp(st.accent, st.accent_hover, std::max(a.hover, a.active));
+        s.border_width = std::max(st.border_width, 1.0f);
+        fg             = lerp(st.accent_hover, st.text, a.active * 0.5f);
+        break;
+    }
+    case button_variant::danger: {
+        const color base = lerp(lerp(st.error, lighten(st.error, 0.12f), a.hover), darken(st.error, 0.16f), a.active);
+        s        = widget_shape(*this, base, st.rounding * 0.8f);
+        s.border = lighten(st.error, 0.18f);
+        fg       = contrast_fg_for(base);
+        break;
+    }
+    case button_variant::glass: {
+        const color tint = lerp(st.widget_bg, st.accent, 0.12f + a.hover * 0.14f + a.active * 0.22f).scaled_alpha(0.55f);
+        s              = widget_shape(*this, tint, st.rounding * 0.8f);
+        s.border       = color{255, 255, 255, static_cast<u8>(85 + static_cast<int>(a.hover * 70.0f))};
+        s.border_width = std::max(st.border_width, 1.0f);
+        s.inset_shadow = true;
+        s.shadow       = color{255, 255, 255, static_cast<u8>(26 + static_cast<int>(a.hover * 28.0f))};
+        s.shadow_blur  = 10.0f;
+        break;
+    }
+    }
+
     m_->dl_.shape(r, s);
-    label_draw(*this, {r.min.x + (r.width() - tsize.x) * 0.5f, r.min.y + (r.height() - tsize.y) * 0.5f}, m_->style_.text, shown, f);
+    label_draw(*this, {r.min.x + (r.width() - tsize.x) * 0.5f, r.min.y + (r.height() - tsize.y) * 0.5f}, fg, shown, f);
     return in.pressed;
+}
+
+void context::skeleton(vec2 size, f32 rounding)
+{
+    if (m_->cur_ == nullptr) {
+        return;
+    }
+    const f32 w = size.x > 0.0f ? size.x : (m_->layout_.next_width > 0.0f ? m_->layout_.next_width : m_->layout_.width);
+    m_->layout_.next_width = 0.0f;
+    const f32  h = size.y > 0.0f ? size.y : frame_height() * 0.65f;
+    const rect r = layout_place(*this, {w, h});
+
+    const f32 rad  = rounding >= 0.0f ? rounding : std::min(m_->style_.rounding * 0.7f, h * 0.5f);
+    const color bg = lerp(m_->style_.widget_bg, m_->style_.widget_border, 0.35f);
+    const color hi = lerp(m_->style_.widget_hover, m_->style_.text, 0.14f);
+
+    shape_style base;
+    base.radius       = m_->style_.corner_radii(rad);
+    base.corner_style = m_->style_.corner_styles();
+    base.fill_top     = bg;
+    base.fill_bottom  = bg;
+    m_->dl_.shape(r, base);
+
+    if (!m_->style_.reduce_motion) {
+        const f32 phase = std::fmod(static_cast<f32>(m_->time_) * 0.85f, 1.6f) - 0.3f;
+        const f32 band  = std::max(r.width() * 0.38f, 48.0f);
+        const f32 cx    = r.min.x + phase * (r.width() + band) - band * 0.5f;
+        const rect sweep{{cx - band * 0.5f, r.min.y}, {cx + band * 0.5f, r.max.y}};
+        m_->dl_.push_clip(r);
+        m_->dl_.rect_gradient_radial(sweep, hi.scaled_alpha(0.55f), hi.scaled_alpha(0.0f), 0.0f);
+        m_->dl_.pop_clip();
+    }
+}
+
+void context::surface_spotlight(const rect& bounds, color tint, f32 radius)
+{
+    if (m_->cur_ == nullptr || bounds.empty() || radius <= 1.0f) {
+        return;
+    }
+    const vec2 mp = m_->input_.mouse_;
+    const rect near = bounds.expanded(radius * 0.5f);
+    if (!near.contains(mp)) {
+        return;
+    }
+    const color c = tint.a != 0 ? tint : m_->style_.accent.scaled_alpha(0.16f);
+    m_->dl_.push_clip(bounds);
+    m_->dl_.rect_gradient_radial({{mp.x - radius, mp.y - radius}, {mp.x + radius, mp.y + radius}},
+                                 c, c.scaled_alpha(0.0f), 0.0f);
+    m_->dl_.pop_clip();
 }
 
 bool context::icon_button(font_id icon_font, std::string_view icon, std::string_view label)
@@ -2909,7 +3137,8 @@ bool context::segmented(std::string_view id_label, const item_list& items, int& 
     const rect    bar = layout_place(*this, {w, h});
 
     shape_style outer;
-    outer.radius       = radii(m_->style_.rounding);
+    outer.radius       = m_->style_.corner_radii(m_->style_.rounding);
+    outer.corner_style = m_->style_.corner_styles();
     outer.fill_top     = darken(m_->style_.widget_bg, 0.22f);
     outer.fill_bottom  = outer.fill_top;
     outer.border       = m_->style_.widget_border;
@@ -2919,6 +3148,7 @@ bool context::segmented(std::string_view id_label, const item_list& items, int& 
     const std::size_t n     = items.size();
     const f32         seg_w = bar.width() / static_cast<f32>(n);
     bool changed = false;
+    int  hovered_i = -1;
     push_id_value(*this, key);
     for (std::size_t i = 0; i < n; ++i) {
         const rect cell{{bar.min.x + seg_w * static_cast<f32>(i), bar.min.y},
@@ -2928,24 +3158,54 @@ bool context::segmented(std::string_view id_label, const item_list& items, int& 
         pop_id();
         const interaction in = interact(*this, skey, cell);
         const bool sel = static_cast<int>(i) == current;
+        if (in.hovered) { hovered_i = static_cast<int>(i); }
         if (in.pressed && !sel) {
             current = static_cast<int>(i);
             changed = true;
         }
-        if (sel || in.hovered) {
+        if (!sel && in.hovered) {
             const rect pill = cell.expanded(-2.0f);
             shape_style bg;
-            bg.radius      = radii(std::max(m_->style_.rounding - 2.0f, 2.0f));
-            bg.fill_top    = sel ? m_->style_.accent : m_->style_.widget_hover.scaled_alpha(0.65f);
-            bg.fill_bottom = sel ? darken(m_->style_.accent, 0.12f) : bg.fill_top;
+            bg.radius       = m_->style_.corner_radii(std::max(m_->style_.rounding - 2.0f, 2.0f));
+            bg.corner_style = m_->style_.corner_styles();
+            bg.fill_top     = m_->style_.widget_hover.scaled_alpha(0.65f);
+            bg.fill_bottom  = bg.fill_top;
             m_->dl_.shape(pill, bg);
         }
-        const std::string_view label = items[i];
-        const vec2 ts = label_size(*this, f, label);
-        const color tc = sel ? m_->style_.text : (in.hovered ? m_->style_.text : m_->style_.text_dim);
-        label_draw(*this, {cell.min.x + (cell.width() - ts.x) * 0.5f, cell.min.y + (cell.height() - ts.y) * 0.5f}, tc, label, f);
     }
     pop_id();
+
+    // spring-animated active indicator pill (snaps under reduce_motion)
+    if (current >= 0 && current < static_cast<int>(n)) {
+        anim_slot& sa = anim_for(*this, key);
+        const f32  target_idx = static_cast<f32>(current);
+        if (!sa.custom_init || m_->style_.reduce_motion) {
+            sa.custom      = target_idx;
+            sa.custom_vel  = 0.0f;
+            sa.custom_init = true;
+        } else if (step_spring_scalar(sa.custom, sa.custom_vel, target_idx, spring_params::snappy(), m_->dt_)) {
+            m_->anim_moved_ = true;
+        }
+        const f32 px0 = bar.min.x + std::clamp(sa.custom, 0.0f, static_cast<f32>(n - 1)) * seg_w;
+        const rect pill = rect{{px0, bar.min.y}, {std::min(px0 + seg_w, bar.max.x), bar.max.y}}.expanded(-2.0f);
+        shape_style bg;
+        bg.radius       = m_->style_.corner_radii(std::max(m_->style_.rounding - 2.0f, 2.0f));
+        bg.corner_style = m_->style_.corner_styles();
+        bg.fill_top     = m_->style_.accent;
+        bg.fill_bottom  = darken(m_->style_.accent, 0.12f);
+        m_->dl_.shape(pill, bg);
+    }
+
+    const color active_fg = contrast_fg_for(m_->style_.accent);
+    for (std::size_t i = 0; i < n; ++i) {
+        const rect cell{{bar.min.x + seg_w * static_cast<f32>(i), bar.min.y},
+                        {i + 1 == n ? bar.max.x : bar.min.x + seg_w * static_cast<f32>(i + 1), bar.max.y}};
+        const std::string_view label = items[i];
+        const vec2  ts  = label_size(*this, f, label);
+        const bool  sel = static_cast<int>(i) == current;
+        const color tc  = sel ? active_fg : (static_cast<int>(i) == hovered_i ? m_->style_.text : m_->style_.text_dim);
+        label_draw(*this, {cell.min.x + (cell.width() - ts.x) * 0.5f, cell.min.y + (cell.height() - ts.y) * 0.5f}, tc, label, f);
+    }
     return changed;
 }
 

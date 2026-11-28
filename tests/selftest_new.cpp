@@ -734,6 +734,98 @@ void test_layout_solver()
     CHECK(near_eq(ls.height(sheet), 200.0f, 1.0f));
 }
 
+void test_variants_skeleton_grid_and_spans()
+{
+    std::fprintf(stderr, "[button variants, skeleton, spotlight, grid_auto, segmented spring, text_span inherit]\n");
+    int misuse_count = 0;
+    context_config cfg;
+    cfg.diagnostics = {[](void* user, const diagnostic& d) noexcept {
+        if (d.kind == diagnostic_kind::misuse) { ++*static_cast<int*>(user); }
+    }, &misuse_count};
+    harness h{cfg};
+    const auto count_misuse = [&] { return misuse_count; };
+
+    // 1. All 6 button variants, skeleton (normal + reduce_motion), spotlight, and spring segmented
+    int seg = 0;
+    bool danger_clicked = false;
+    rect danger_rect{};
+    const auto build_controls = [&] {
+        if (auto w = h.ui.window("fx", {0, 0}, {520, 400}, plain_window)) {
+            h.ui.surface_spotlight({{0, 0}, {520, 400}});
+            (void)h.ui.button("Std", button_variant::standard);
+            (void)h.ui.button("Pri", button_variant::primary);
+            (void)h.ui.button("Sub", button_variant::subtle);
+            (void)h.ui.button("Out", button_variant::outline);
+            if (h.ui.button("Del", button_variant::danger)) { danger_clicked = true; }
+            danger_rect = h.ui.item_rect();
+            (void)h.ui.button("Gls", button_variant::glass);
+            h.ui.skeleton({160.0f, 14.0f});
+            (void)h.ui.segmented("seg", {"One", "Two", "Three"}, seg);
+        }
+    };
+    h.frames(build_controls, 2);
+    CHECK(danger_rect.width() > 20.0f && danger_rect.height() > 16.0f);
+    h.click(danger_rect.center(), build_controls);
+    CHECK(danger_clicked);
+    CHECK(count_misuse() == 0);
+
+    // 2. Responsive grid_auto reflows columns on wide vs narrow windows and wraps rows cleanly
+    u32 wide_cols = 0, narrow_cols = 0;
+    rect r0{}, r1{}, r3{};
+    h.frames([&] {
+        if (auto w = h.ui.window("gw", {0, 0}, {720, 360}, plain_window)) {
+            if (auto g = h.ui.grid_auto(200.0f, 10.0f)) {
+                wide_cols = g.columns();
+                for (int i = 0; i < 6; ++i) {
+                    if (i > 0) { h.ui.grid_next(); }
+                    (void)h.ui.button("item", std::to_string(i));
+                    if (i == 0) { r0 = h.ui.item_rect(); }
+                    if (i == 1) { r1 = h.ui.item_rect(); }
+                    if (i == 3) { r3 = h.ui.item_rect(); }
+                }
+            }
+        }
+        if (auto w = h.ui.window("gn", {740, 0}, {240, 360}, plain_window)) {
+            if (auto g = h.ui.grid_auto(200.0f, 10.0f)) {
+                narrow_cols = g.columns();
+                (void)h.ui.button("only");
+            }
+        }
+    }, 2);
+    CHECK(wide_cols == 3u);
+    CHECK(narrow_cols == 1u);
+    CHECK(r1.min.x > r0.max.x);  // column 1 to the right of column 0
+    CHECK(r3.min.y > r0.max.y);  // item 3 wrapped to row 2
+    CHECK(near_eq(r3.min.x, r0.min.x, 1.0f));
+
+    // 3. Unbalanced begin_grid() is reported as misuse
+    h.frames([&] {
+        if (auto w = h.ui.window("bad_grid", {0, 0}, {300, 120}, plain_window)) {
+            (void)h.ui.begin_grid(2);
+            (void)h.ui.button("oops");
+        }
+    }, 1);
+#ifndef STRATA_NO_DIAGNOSTICS
+    CHECK(count_misuse() >= 1);
+#endif
+    misuse_count = 0;
+
+    // 4. text_span defaults to inherit_font (~font_id{0}), keeping field font intact
+    CHECK(text_span{}.font == text_span::inherit_font);
+    std::string code = "auto x = 42;";
+    const std::array<text_span, 2> spans = {{
+        text_span{.start = 0, .end = 4, .col = color{200, 120, 255, 255}},
+        text_span{.start = 9, .end = 11, .col = color{255, 190, 60, 255}},
+    }};
+    h.frames([&] {
+        if (auto w = h.ui.window("code_test", {0, 0}, {420, 200}, plain_window)) {
+            h.ui.input_spans(spans);
+            (void)h.ui.input_code("##c", code, {0.0f, 120.0f});
+        }
+    }, 2);
+    CHECK(count_misuse() == 0);
+}
+
 } // namespace
 
 void run_new_tests()
@@ -750,4 +842,5 @@ void run_new_tests()
     test_spring_animation();
     test_borders_inset_flip_and_semantics();
     test_layout_solver();
+    test_variants_skeleton_grid_and_spans();
 }

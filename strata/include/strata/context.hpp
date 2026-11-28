@@ -1266,6 +1266,16 @@ struct layout_col {
 [[nodiscard]] constexpr layout_col col_fixed(f32 width) noexcept { return {width, 0.0f}; }
 [[nodiscard]] constexpr layout_col col_weight(f32 weight = 1.0f) noexcept { return {0.0f, weight}; }
 
+// visual preset for context::button()
+enum class button_variant : u8 {
+    standard, // default themed surface
+    primary,  // solid accent fill with auto-contrasted label
+    subtle,   // borderless ghost surface (fills on hover/press)
+    outline,  // transparent fill with accent border
+    danger,   // destructive error fill with auto-contrasted label
+    glass,    // translucent frost with highlight rim
+};
+
 class row_scope {
 public:
     row_scope(context& ctx, bool open) noexcept : ctx_{&ctx}, open_{open} {}
@@ -1294,6 +1304,23 @@ public:
 private:
     context* ctx_;
     bool     open_;
+};
+
+class grid_scope {
+public:
+    grid_scope(context& ctx, bool open, u32 cols) noexcept : ctx_{&ctx}, open_{open}, cols_{cols} {}
+    ~grid_scope();
+
+    grid_scope(const grid_scope&)            = delete;
+    grid_scope& operator=(const grid_scope&) = delete;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return open_; }
+    [[nodiscard]] u32 columns() const noexcept { return cols_; }
+
+private:
+    context* ctx_;
+    bool     open_;
+    u32      cols_;
 };
 
 class indent_scope {
@@ -1496,6 +1523,13 @@ public:
     bool button(std::string_view label);
     // with the identity kept apart from the caption
     bool button(std::string_view label, std::string_view id);
+    // themed surface presets (primary, subtle, outline, danger, glass) with automatic foreground contrast
+    bool button(std::string_view label, button_variant variant);
+    bool button(std::string_view label, std::string_view id, button_variant variant);
+    // animated shimmer loading placeholder; honours style::reduce_motion and style::corner_shape
+    void skeleton(vec2 size = {0.0f, 18.0f}, f32 rounding = -1.0f);
+    // pointer-following radial hover spotlight clipped to `bounds` (tint alpha 0 uses theme accent)
+    void surface_spotlight(const rect& bounds, color tint = {}, f32 radius = 150.0f);
     bool checkbox(std::string_view label, bool& value);
     bool toggle(std::string_view label, bool& value);
     // circular radio option; returns true when clicked (overload sets `value = option` and returns true on change)
@@ -1556,6 +1590,24 @@ public:
     // column track geometry of the most recently ended row() (for visual layout tools & splitters)
     [[nodiscard]] u32  last_row_column_count() const noexcept;
     [[nodiscard]] rect last_row_column_rect(u32 col) const noexcept;
+
+    // multi-row grid layout inside the current window/card; grid_auto() picks column count from available width
+    //   if (auto g = ui.grid_auto(220.0f, 12.0f)) { for (int i = 0; i < n; ++i) { if (i > 0) ui.grid_next(); ... } }
+    bool begin_grid(u32 columns, f32 gap_x = -1.0f, f32 gap_y = -1.0f) noexcept;
+    bool begin_grid_auto(f32 min_col_width, f32 gap_x = -1.0f, f32 gap_y = -1.0f, u32 max_cols = 12) noexcept;
+    void grid_next() noexcept;
+    void end_grid() noexcept;
+    [[nodiscard]] u32 grid_columns() const noexcept;
+    [[nodiscard]] grid_scope grid(u32 columns, f32 gap_x = -1.0f, f32 gap_y = -1.0f) noexcept
+    {
+        const bool ok = begin_grid(columns, gap_x, gap_y);
+        return {*this, ok, ok ? grid_columns() : 0u};
+    }
+    [[nodiscard]] grid_scope grid_auto(f32 min_col_width, f32 gap_x = -1.0f, f32 gap_y = -1.0f, u32 max_cols = 12) noexcept
+    {
+        const bool ok = begin_grid_auto(min_col_width, gap_x, gap_y, max_cols);
+        return {*this, ok, ok ? grid_columns() : 0u};
+    }
 
     // responsive wrapping horizontal container: child widgets flow left-to-right and wrap onto the next line
     void begin_flex(const flex_options& opt = {}) noexcept;

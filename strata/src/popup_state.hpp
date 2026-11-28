@@ -35,6 +35,7 @@ struct popup_frame {
     u32          prev_owner{0xffffffffu}; // (internal::run_base is the same)
     bool         saved_overlay{};
     bool         outer_hidden{};  // begin_popup: gpopup_hidden_ of the popup around this one
+    f32          pad{};
     layout_state saved_layout{};
 };
 
